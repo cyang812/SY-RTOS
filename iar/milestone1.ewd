@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <fileVersion>3</fileVersion>
+  <configuration>
+    <name>Debug</name>
+    <toolchain><name>ARM</name></toolchain>
+    <debug>1</debug>
+    <settings>
+      <name>C-SPY</name>
+      <archiveVersion>2</archiveVersion>
+      <data>
+        <version>32</version><wantNonLocal>1</wantNonLocal><debug>1</debug>
+        <option><name>CInput</name><state>1</state></option>
+        <option><name>CProcessor</name><state>1</state></option>
+        <option><name>MemOverride</name><state>0</state></option>
+        <option><name>MemFile</name><state>$TOOLKIT_DIR$\config\debugger\ST\STM32F746NG.ddf</state></option>
+        <option><name>RunToEnable</name><state>1</state></option>
+        <option><name>RunToName</name><state>main</state></option>
+        <option><name>OCDynDriverList</name><state>STLINK_ID</state></option>
+        <option><name>OCDownloadSuppressDownload</name><state>0</state></option>
+        <option><name>OCDownloadVerifyAll</name><state>1</state></option>
+        <option><name>UseFlashLoader</name><state>1</state></option>
+        <option><name>OverrideDefFlashBoard</name><state>0</state></option>
+        <option><name>FlashLoadersV3</name><state>$TOOLKIT_DIR$\config\flashloader\ST\FlashSTM32F74xxG.board</state></option>
+        <option><name>OCDeviceConfigMacroFile</name><state>1</state></option>
+      </data>
+    </settings>
+    <settings>
+      <name>STLINK_ID</name>
+      <archiveVersion>0</archiveVersion>
+      <data>
+        <version>7</version><wantNonLocal>1</wantNonLocal><debug>1</debug>
+        <option><name>CCSTLinkInterfaceRadio</name><state>1</state></option>
+        <option><name>CCSTLinkResetList</name><state>2</state></option>
+        <option><name>CCCpuClockEdit</name><state>16.0</state></option>
+        <option><name>CCSTLinkJtagSpeedList</name><state>0</state></option>
+        <option><name>CCSTLinkUsbSerialNoSelect</name><state>0</state></option>
+      </data>
+    </settings>
+  </configuration>
+</project>
