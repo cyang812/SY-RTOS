@@ -83,8 +83,8 @@ PendSV_Handler
         STR     R0, [R1]
 
         /*
-        Step 2. [Software] Select the other task. os_select_next updates os_current_task
-        and returns the incoming saved_sp in R0.
+        Step 2. [Software] Select the next registered task in round-robin order.
+        os_select_next updates os_current_task and returns its saved_sp in R0.
         */
         ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN
         ; across BL; the extra R3 word keeps the C call's MSP 8-byte aligned.

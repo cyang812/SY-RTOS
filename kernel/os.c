@@ -1,8 +1,7 @@
+#include <stddef.h>
 #include "stm32f7xx.h"
 #include "os.h"
 
-#define OS_TASK_COUNT        2U
-#define OS_STACK_SIZE        256U
 #define OS_TICK_HZ           1000U
 
 typedef struct {
@@ -10,10 +9,11 @@ typedef struct {
     uint32_t * volatile saved_sp;
     uint32_t *stack_base;
     uint32_t stack_size;
+    const char *name;
 } OsTaskControlBlock;
 
-OsTaskControlBlock os_tasks[OS_TASK_COUNT];
-__ALIGNED(8) uint32_t os_task_stacks[OS_TASK_COUNT][OS_STACK_SIZE];
+OsTaskControlBlock os_tasks[OS_MAX_TASKS];
+__ALIGNED(8) uint32_t os_task_stacks[OS_MAX_TASKS][OS_TASK_STACK_WORDS];
 OsTaskControlBlock * volatile os_current_task;
 static uint32_t os_task_count;
 static volatile uint32_t os_ticks_ms;
@@ -26,10 +26,10 @@ uint32_t *os_select_next(void);
  *
  * @param sp The initial stack pointer (top of the stack).
  * @param entry The task entry function.
- * @param parameter The parameter to pass to the task.
+ * @param argument Pointer to the task's application-defined arguments.
  * @return The updated stack pointer after initializing the stack.
  */
-static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, uint32_t parameter)
+static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, void *argument)
 {
     /* Build the hardware exception frame from high to low addresses. */
     *--sp = 1U << 24;                          /* xPSR: Thumb state */
@@ -39,7 +39,7 @@ static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, uint32_t para
     *--sp = 0U;                                /* R3 */
     *--sp = 0U;                                /* R2 */
     *--sp = 0U;                                /* R1 */
-    *--sp = parameter;                         /* R0: task argument */
+    *--sp = (uint32_t)(uintptr_t)argument;       /* R0: argument pointer */
 
     /* PendSV's software frame: R11 down to R4 as the pointer descends. */
     for (uint32_t i = 0U; i < 8U; ++i) {
@@ -51,17 +51,24 @@ static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, uint32_t para
     return sp;
 }
 
-void os_create_task(OsTaskEntry entry, uint32_t parameter)
+bool os_create_task(OsTaskEntry entry, const char *name, void *argument)
 {
-    const uint32_t id = os_task_count++;
+    if (os_task_count >= OS_MAX_TASKS || entry == NULL || name == NULL) {
+        return false;
+    }
+
+    const uint32_t id = os_task_count;
     OsTaskControlBlock * const task = &os_tasks[id];
 
     task->stack_base = os_task_stacks[id];
-    task->stack_size = OS_STACK_SIZE;
+    task->stack_size = OS_TASK_STACK_WORDS;
+    task->name = name;
 
     // stack grows downwards, so initialize saved_sp to the top of the stack.
     task->saved_sp = initialize_stack(task->stack_base + task->stack_size,
-                                      entry, parameter);
+                                      entry, argument);
+    ++os_task_count;
+    return true;
 }
 
 void os_init(void)
@@ -121,6 +128,9 @@ uint32_t os_time_ms(void)
 
 uint32_t *os_select_next(void)
 {
-    os_current_task = os_current_task == &os_tasks[0] ? &os_tasks[1] : &os_tasks[0];
+    ++os_current_task;
+    if (os_current_task == os_tasks + os_task_count) {
+        os_current_task = os_tasks;
+    }
     return os_current_task->saved_sp;
 }

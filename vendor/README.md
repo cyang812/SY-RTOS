@@ -17,9 +17,10 @@ ST's original source locations are `Include`, `Source/Templates`, and
 `stm32f7\Source`; their contents are unchanged. CMSIS headers come from
 `CMSIS/Core/Include`.
 
-The vendor weak SVC/PendSV/fault handlers are superseded by our strong
-definitions. The vendor reset handler and IAR runtime still own reset,
-vector scaffolding, and C initialization.
+The vendor weak SVC/PendSV/SysTick handlers are superseded by our strong
+definitions; unhandled fault handlers retain their vendor defaults.
+The vendor reset handler and IAR runtime still own reset, vector scaffolding,
+and C initialization.
 
 `USER_VECT_TAB_ADDRESS` and `VECT_TAB_OFFSET=0x0` select internal flash
 at `0x08000000`. `FPU=None` keeps the vendor `SystemInit` FPU-enabling

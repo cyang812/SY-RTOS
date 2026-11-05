@@ -408,7 +408,7 @@
                 </option>
                 <option>
                     <name>PreInclude</name>
-                    <state>$PROJ_DIR$\..\config\integer_only.h</state>
+                    <state></state>
                 </option>
                 <option>
                     <name>IProcessor</name>
@@ -1091,9 +1091,6 @@
             <name>$PROJ_DIR$\..\src\board.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\config\integer_only.h</name>
-        </file>
-        <file>
             <name>$PROJ_DIR$\stm32f746ng.icf</name>
         </file>
     </group>
@@ -1104,6 +1101,9 @@
         </file>
         <file>
             <name>$PROJ_DIR$\..\kernel\os.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\kernel\os_config.h</name>
         </file>
         <file>
             <name>$PROJ_DIR$\..\kernel\os_port_iar.s</name>
