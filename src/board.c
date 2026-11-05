@@ -1,6 +1,5 @@
 #include "stm32f7xx.h"
 #include "board.h"
-#include "os.h"
 
 void board_init(void)
 {
@@ -13,13 +12,6 @@ void board_init(void)
     FPU->FPCCR &= ~(FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk);
     __DSB();
     __ISB();
-
-    if ((RCC->CFGR & RCC_CFGR_SWS) != 0U ||
-        (RCC->CR & RCC_CR_HSIRDY) == 0U ||
-        (SCB->CCR & (SCB_CCR_IC_Msk | SCB_CCR_DC_Msk)) != 0U ||
-        (SCB->CPACR & (0xFU << 20)) != 0U) {
-        os_panic(OS_FAULT_BOARD);
-    }
 
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN | RCC_AHB1ENR_GPIOIEN;
     (void)RCC->AHB1ENR;

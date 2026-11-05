@@ -1006,7 +1006,7 @@
                 </option>
                 <option>
                     <name>IlinkOutputFile</name>
-                    <state>milestone1.out</state>
+                    <state>SY-RTOS.out</state>
                 </option>
                 <option>
                     <name>IlinkDebugInfoEnable</name>
@@ -1081,9 +1081,6 @@
         <file>
             <name>$PROJ_DIR$\..\src\main.c</name>
         </file>
-        <file>
-            <name>$PROJ_DIR$\..\src\register_probe_iar.s</name>
-        </file>
     </group>
     <group>
         <name>Board and scope settings</name>
@@ -1092,9 +1089,6 @@
         </file>
         <file>
             <name>$PROJ_DIR$\..\src\board.h</name>
-        </file>
-        <file>
-            <name>$PROJ_DIR$\..\src\exceptions.c</name>
         </file>
         <file>
             <name>$PROJ_DIR$\..\config\integer_only.h</name>
