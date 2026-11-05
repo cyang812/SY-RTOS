@@ -4,7 +4,7 @@
 ST-LINK/SWD. **Checkpoint:** milestone 1 only.
 
 | Deliverable | Repository-relative path |
-|---|---|
+| --- | --- |
 | This walkthrough | `docs\milestone-1.md` |
 | IAR workspace to open | `iar\milestone1.eww` |
 | IAR project | `iar\milestone1.ewp` |
@@ -21,7 +21,9 @@ The build utility itself reports **9.1.5.10207**; it is installed under
 `C:\Program Files\IAR Systems\Embedded Workbench 9.1`.
 The actual commands select **Cortex-M7, FPU=None** for all three build stages.
 
-The eight off-board test groups pass. They run the **actual IAR executable**
+Nine selected off-board groups pass: the seven firmware/context groups,
+the startup cache-state regression, and the two-shield-LED regression.
+They run the **actual IAR executable**
 from its vendor reset handler through C initialization and task execution.
 Unicorn executes the compiled C and assembly instructions; the harness supplies
 the architectural exception entry/return and pending-PendSV behavior.
@@ -29,14 +31,27 @@ It does not emulate the complete STM32, NVIC timing, ST-LINK, or board wiring.
 
 Those checks cover 512 switches; all eight software-saved registers; initial
 task arguments/PC/LR/xPSR; exact PSP restoration; MSP balance and C-call
-alignment; internal-memory placement; complete decoding of executable
-instruction ranges with no FPU instructions; and a deliberately rejected
-FPU-enabled compilation. Corrupting each of r4-r11, a stack guard, or a
+alignment; internal-memory placement; and complete decoding of executable
+instruction ranges with no FPU instructions. Corrupting each of r4-r11, a stack guard, or a
 Thumb-state frame is detected. Extended EXC_RETURN is rejected, basic-frame
 alignment padding is handled, and a returning task reaches its fault trap.
+The startup regression checks that an already-disabled D-cache receives no
+clean-by-set/way writes, while an enabled cache is still cleaned and disabled.
+It checks register operations, not physical cache RAM or bus-error behavior.
+The LED regression checks both GPIO configurations and toggle boundaries
+at 16,384, 32,768, and 49,152 iterations, plus no early toggle at 8,192.
+The full suite has ten groups. Its pre-existing FPU-configuration parser
+check still fails after IAR expands the project options: an empty assembler
+`PreInclude` masks the C compiler's valid one in the test's flat option lookup.
+That test-parser issue is unchanged by the LED update; the current IAR build
+still uses FPU=None and the C integer-only preinclude.
 
 **No physical board was programmed, reset, or debugged by the agent.**
-Your first download and the on-board exercise below remain unperformed.
+The user reported a startup HardFault in `SCB_DisableDCache`; the guarded
+startup fix below passed the software checks, and the user confirmed that
+the onboard LED blinks after downloading it. The detailed register/stack
+exercises remain separate acceptance checks. The restored two-shield-LED
+demo still needs user-owned physical confirmation.
 There is no known build/license blocker; hardware acceptance is still yours.
 Generated outputs and local Python dependencies are ignored by Git.
 
@@ -58,14 +73,33 @@ Our code owns task frames and context switching. Neither HAL nor CubeMX
 generation is necessary. The vendored sources and licenses are described in
 `vendor\README.md`.
 
-The green PI1 LED is only a heartbeat. Task A toggles it after every
-16,384 completed iterations. Its period depends on execution speed;
-**a blinking LED is not evidence of correct context restoration**.
+### Shield LED demo
+
+The supplied Easy Module Shield V1 schematic assigns its two discrete LEDs
+to Arduino D12 and D13. Both are active high with existing series resistors:
+
+| Task | Shield LED | Discovery GPIO | Toggle every |
+| --- | --- | --- | --- |
+| A | LED3 | D13 / PI1 | 16,384 completed iterations |
+| B | LED2 | D12 / PB14 | 32,768 completed iterations |
+
+`board_init` enables GPIOB/GPIOI and configures PB14/PI1 as push-pull outputs,
+initially low. Task A calls `board_shield_led3_toggle`; task B calls
+`board_shield_led2_toggle`. PI1 also drives the onboard green LD1, but the
+demo does not depend on seeing it under the shield.
+
+The tasks still yield cooperatively. A blinks twice as fast as B while they
+alternate; a full on/off cycle requires two toggles. These are workload-
+dependent rates, not calibrated Hz, and no timer scheduler is added.
+**A blinking LED is not evidence of correct context restoration.**
+Shield power is assumed supplied by the hardware connection; VCC handling
+and sensor initialization are outside this firmware. The hardware-confirmed
+cache-startup guard is unchanged.
 
 ## 2. Separate three ideas: mode, privilege, and stack
 
 | Where execution is | Mode / privilege | Active stack |
-|---|---|---|
+| --- | --- | --- |
 | Reset, runtime, `main`, `os_init`, `os_start` | Thread / privileged | MSP |
 | Task A or B | Thread / privileged | PSP |
 | SVC, PendSV, fault handlers | Handler / privileged | MSP |
@@ -79,7 +113,7 @@ selection; do not use CONTROL.SPSEL alone to identify a handler's stack.
 EXC_RETURN is not an ordinary function address. In the handler's LR:
 
 | Value | Meaning for this milestone |
-|---|---|
+| --- | --- |
 | `0xFFFFFFF9` | Return to privileged Thread execution using MSP, basic frame; this is the initial SVC's incoming value |
 | `0xFFFFFFFD` | Return to Thread execution using PSP, basic frame; used to enter/resume a task |
 
@@ -93,7 +127,7 @@ not to fetch instructions from address `0xFFFFFFFD`.
 points at its first word when a task is ready/suspended:
 
 | Byte offset from `saved_sp` | Value | Who saves/restores it |
-|---|---|---|
+| --- | --- | --- |
 | 0, 4, 8, 12, 16, 20, 24, 28 | r4, r5, r6, r7, r8, r9, r10, r11 | Our PendSV assembly |
 | 32, 36, 40, 44 | r0, r1, r2, r3 | Processor's basic exception frame |
 | 48 | r12 | Processor |
@@ -187,7 +221,7 @@ listings. From a repository-root PowerShell:
 Review project options before your first download:
 
 | Option | Required value |
-|---|---|
+| --- | --- |
 | General target | ST STM32F746NG, Cortex-M7, little endian |
 | FPU | **None**, not the device's available VFPv5 |
 | C compiler | Debug, no optimization; preinclude `config\integer_only.h` |
@@ -200,12 +234,11 @@ The project contains the matching installed C-SPY/ST-LINK option schemas.
 Changing device selection can change IAR's default FPU choice: the preinclude
 guard deliberately makes such an FPU-enabled build fail.
 
-The verified map reports 3,140 bytes of readonly code, 16 bytes of readonly
-data, and 4,296 bytes of readwrite memory, including the stacks.
-The heap block is size zero. The current stack placement is:
+The build produces current flash/RAM usage in `iar\Debug\List\milestone1.map`.
+The heap block remains size zero. The current stack placement is:
 
 | Stack | Bottom inclusive | Top exclusive / empty SP | Initial `saved_sp` |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Task A, `os_task_stacks[0]`, 1 KiB | `0x20000000` | `0x20000400` | `0x200003C0` |
 | Task B, `os_task_stacks[1]`, 1 KiB | `0x20000400` | `0x20000800` | `0x200007C0` |
 | MSP, `CSTACK`, 2 KiB | `0x2000F800` | `0x20010000` | Not a task context |
@@ -339,7 +372,7 @@ in `os_fault`, and loops without requiring a debugger or semihosted output.
 Halt and inspect it rather than treating an unchanging LED as a diagnosis.
 
 | `os_fault.code` | Meaning |
-|---|---|
+| --- | --- |
 | 0 | No recorded fault |
 | 1 | Invalid task/CPU context, startup, or unsupported EXC_RETURN |
 | 2 | Stack bounds/alignment or damaged guard |
@@ -354,6 +387,28 @@ initialization to the kernel. Core-only reset/attach can leave peripheral
 clock state from earlier firmware. For code 6, MMFAR/BFAR are meaningful
 only when their corresponding CFSR validity bits are set.
 
+### Startup HardFault in D-cache shutdown
+
+The reported target state was `os_fault.code = 6`, IPSR `3` (HardFault),
+CFSR `0x400` (IMPRECISERR), and HFSR `0x40000000` (FORCED), with
+`SCB_DisableDCache` in the interrupted call stack. BFARVALID was clear,
+so BFAR did not identify a faulting address.
+
+The vendored CMSIS helper unconditionally cleans and invalidates cache RAM.
+Calling it on a reset-disabled cache can attempt writeback from cache RAM
+that has not been initialized. `board_init` now calls the helper only if
+CCR.DC is set; otherwise it leaves the already-disabled D-cache alone.
+If the cache was enabled, the existing clean-and-disable sequence is retained.
+Caches remain disabled for this milestone. See the
+[CMSIS cache initialization notes](https://arm-software.github.io/CMSIS_5/Core/html/group__Dcache__functions__m7.html).
+
+The new binary regression failed on the old startup path and passes with
+the guard. The earlier instruction model did not simulate cache writebacks,
+which is why its context checks did not expose this hardware failure.
+The user confirmed that the onboard LED blinks with the guarded startup.
+The model alone could not establish that physical result. The remaining
+debugger exercises still check fault state, counters, and register restoration.
+
 ## 8. Reproduce the off-board checks, if desired
 
 Python is not a firmware build dependency. To run the optional binary checks:
@@ -363,6 +418,10 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r .\tools\requirements.txt
 .\.venv\Scripts\python.exe .\tools\validate_context.py
 ```
+
+The full command includes the known FPU option-parser failure described
+above. The firmware/context checks are independent of that project-option
+lookup; the LED update does not change the parser or your IAR project settings.
 
 Build the IAR executable first. The validator uses its default installed-IAR
 path for the negative FPU compilation check; pass `--iar` if yours differs.
@@ -376,7 +435,8 @@ operation must still be confirmed on your actual target.
 
 ## Physical acceptance checkpoint: still pending
 
-- [ ] First user-owned IAR download and chip reset complete.
+- [x] Download the cache-startup fix and confirm board initialization completes
+  (user confirmed the onboard LED blinks).
 - [ ] Two separate task stack ranges and correct initial arguments confirmed.
 - [ ] Thread PSP/privilege and handler MSP/IPSR observed directly.
 - [ ] SVC starts A; A's yield starts B; B's yield resumes A.
@@ -384,6 +444,8 @@ operation must still be confirmed on your actual target.
 - [ ] Hardware-frame fields match at exception return; guards remain intact.
 - [ ] Both register-check counters advance, `os_fault.code` remains zero,
   and caches/FPU access/SysTick remain disabled.
+- [ ] With the shield connected and powered, LED3 follows task A and LED2
+  follows task B at half A's blink rate.
 
 **Stop here.** Keep one before/after register snapshot and both stack ranges
 as your learning evidence. No timer scheduling, priorities, blocking, IPC,

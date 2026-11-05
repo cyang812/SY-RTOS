@@ -25,7 +25,7 @@ static void task_a(OsTask *task)
     for (;;) {
         task_step(task);
         if ((task->iterations & 0x3FFFU) == 0U) {
-            board_led_toggle();
+            board_shield_led3_toggle();
         }
     }
 }
@@ -34,6 +34,9 @@ static void task_b(OsTask *task)
 {
     for (;;) {
         task_step(task);
+        if ((task->iterations & 0x7FFFU) == 0U) {
+            board_shield_led2_toggle();
+        }
     }
 }
 

@@ -329,6 +329,34 @@ class ContextTests(unittest.TestCase):
     def setUpClass(cls):
         cls.elf = Elf(ARGS.binary)
 
+    def test_board_only_cleans_an_enabled_dcache(self):
+        for enabled in (False, True):
+            with self.subTest(dcache_enabled=enabled):
+                machine = Machine(self.elf)
+                machine.write(0xE000ED14, (1 << 9) | ((1 << 16) if enabled else 0))
+                # Exercise a small cache geometry: two sets, four ways.
+                machine.write(0xE000ED80, (1 << 13) | (3 << 3) | 1)
+                clean_writes = []
+
+                def observe_clean(uc, access, address, size, value, user):
+                    if address == 0xE000EF74:  # SCB DCCISW
+                        self.assertTrue(
+                            enabled,
+                            "Startup cleaned a reset-disabled, uninitialized D-cache.",
+                        )
+                        self.assertEqual(machine.words(0xE000ED14)[0] & (1 << 16), 0)
+                        clean_writes.append(value)
+
+                machine.uc.hook_add(UC_HOOK_MEM_WRITE, observe_clean)
+                self.assertEqual(machine.run(1), 0)
+                expected = [
+                    (cache_set << 5) | (way << 30)
+                    for cache_set in (1, 0)
+                    for way in (3, 2, 1, 0)
+                ] if enabled else []
+                self.assertEqual(clean_writes, expected)
+                self.assertEqual(machine.words(0xE000ED14)[0] & 0x30000, 0)
+
     def test_image_and_integer_only_instructions(self):
         elf = self.elf
         self.assertEqual(elf.entry & ~1, elf.address("Reset_Handler"))
@@ -417,6 +445,73 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(machine.run(8), 5)
                 self.assertEqual(machine.task(0)[10], register)
 
+    def test_shield_led_initialization_and_blink_boundaries(self):
+        leds = ((0, 0x40022000, 1), (1, 0x40020400, 14))
+        for initial_iteration, expected_writes in (
+            (0x1FFE, []),
+            (0x3FFE, [(0, 0x4000)]),
+            (0x7FFE, [(0, 0x8000), (1, 0x8000)]),
+            (0xBFFE, [(0, 0xC000)]),
+        ):
+            with self.subTest(initial_iteration=initial_iteration):
+                machine = Machine(self.elf)
+                writes = []
+                seeded = False
+                initial_odr = 0xA155
+                initial_mode = 0xAAAAAAAA
+                machine.write(0x40023830, 1 << 5)
+                for _, port, pin in leds:
+                    machine.write(port, initial_mode)
+                    machine.write(port + 4, 0xFFFF)
+                    machine.write(port + 8, initial_mode)
+                    machine.write(port + 12, initial_mode)
+                    machine.write(port + 20, initial_odr | (1 << pin))
+
+                def seed_iterations(uc, address, size, user):
+                    nonlocal seeded
+                    if address == self.elf.address("os_svc_restore"):
+                        for task_id in range(2):
+                            tcb = self.elf.address("os_tasks") + task_id * 48
+                            machine.write(tcb + 32, initial_iteration)
+                        seeded = True
+
+                def observe_gpio(uc, access, address, size, value, user):
+                    for task_id, port, pin in leds:
+                        if address == port + 24:
+                            # GPIO BSRR side effects are not supplied by Unicorn.
+                            old = machine.words(port + 20)[0]
+                            machine.write(
+                                port + 20,
+                                (old | (value & 0xFFFF)) & ~(value >> 16),
+                            )
+                        elif address == port + 20:
+                            self.assertEqual(machine.current_id(), task_id)
+                            self.assertEqual(
+                                value & ~(1 << pin), initial_odr & ~(1 << pin)
+                            )
+                            writes.append((task_id, machine.task(task_id)[8]))
+
+                machine.uc.hook_add(UC_HOOK_CODE, seed_iterations)
+                machine.uc.hook_add(UC_HOOK_MEM_WRITE, observe_gpio)
+                self.assertEqual(machine.run(6), 0)
+                self.assertTrue(seeded)
+                self.assertEqual(writes, expected_writes)
+                self.assertEqual(machine.words(0x40023830)[0], (1 << 5) | (1 << 8) | (1 << 1))
+                for task_id, port, pin in leds:
+                    field = 3 << (pin * 2)
+                    self.assertEqual(
+                        machine.words(port)[0],
+                        (initial_mode & ~field) | (1 << (pin * 2)),
+                    )
+                    self.assertEqual(machine.words(port + 4)[0], 0xFFFF & ~(1 << pin))
+                    self.assertEqual(machine.words(port + 8)[0], initial_mode & ~field)
+                    self.assertEqual(machine.words(port + 12)[0], initial_mode & ~field)
+                    on = any(task == task_id for task, _ in expected_writes)
+                    self.assertEqual(
+                        machine.words(port + 20)[0],
+                        (initial_odr & ~(1 << pin)) | ((1 << pin) if on else 0),
+                    )
+
     def test_guard_and_bad_thumb_frame_are_reported(self):
         for kind, expected in (("guard", 2), ("thumb", 3)):
             with self.subTest(kind=kind):
@@ -442,7 +537,7 @@ class ContextTests(unittest.TestCase):
         def return_task(machine, phase):
             if phase == "restore" and machine.saved_count == 1:
                 # This existing leaf function returns through the synthetic LR.
-                machine.write(machine.task(1)[0] + 56, self.elf.address("board_led_toggle"))
+                machine.write(machine.task(1)[0] + 56, self.elf.address("board_shield_led3_toggle"))
         machine = Machine(self.elf, mutate=return_task)
         self.assertEqual(machine.run(8), 4)
 

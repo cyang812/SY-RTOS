@@ -13,6 +13,13 @@ isolation, floating-point context support, or external-memory setup.
 Cortex-M7 instruction/data caches stay disabled. The board uses the reset
 16 MHz HSI clock. Neither CubeMX nor HAL is required.
 
+The shield LED demo uses **LED3 on D13/PI1** for task A and **LED2 on
+D12/PB14** for task B. A toggles every 16,384 completed iterations, B every
+32,768: A blinks twice as fast while the tasks alternate. These are
+workload-dependent intervals, not fixed Hz. PI1 also drives onboard LD1.
+Shield power is assumed available; the firmware does not manage VCC or
+initialize sensors. The working conditional D-cache shutdown fix is retained.
+
 ## Open and build
 
 Open `iar\milestone1.eww` in IAR and select `Debug`.
