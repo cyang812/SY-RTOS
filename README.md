@@ -9,6 +9,7 @@ This is a learning project, not a production-ready RTOS.
 | Milestone | Status | Focus |
 | --- | --- | --- |
 | [1: Cooperative task switching](docs/milestone-1.md) | Complete | Static tasks, independent stacks, explicit yield, and time-only SysTick |
+| [2: Fixed-priority preemption](docs/milestone-2.md) | Implemented; preemption demo verified on board | Priorities, delay/wakeup, preemptive scheduling, and idle |
 
 Implementation details, build instructions, and debugger exercises belong in
 the milestone documents.
@@ -17,10 +18,9 @@ the milestone documents.
 
 Proposed next milestones:
 
-1. Fixed-priority preemptive scheduling.
-2. Blocking, sleep/wakeup, and timeouts.
-3. Synchronization and inter-task communication.
+3. Event-driven blocking, synchronization, and inter-task communication.
 4. Robustness, memory protection, and selected Cortex-M capabilities.
 
-Only milestone 1 is implemented. Each future milestone will be designed and
-agreed before implementation.
+Milestone 1 is preserved on its checkpoint branch. Milestone 2 is implemented
+on `milestone2`; additional debugger checks remain. Each later milestone will
+be designed and agreed before implementation.

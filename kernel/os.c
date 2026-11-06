@@ -3,6 +3,12 @@
 #include "os.h"
 
 #define OS_TICK_HZ           1000U
+#define OS_IDLE_PRIORITY     UINT32_MAX
+
+typedef enum {
+    OS_TASK_READY,
+    OS_TASK_BLOCKED
+} OsTaskState;
 
 typedef struct {
     /* Must remain first: the exception handlers access this at offset zero. */
@@ -10,6 +16,9 @@ typedef struct {
     uint32_t *stack_base;
     uint32_t stack_size;
     const char *name;
+    uint32_t priority;
+    volatile uint32_t wake_tick;
+    volatile OsTaskState state;
 } OsTaskControlBlock;
 
 OsTaskControlBlock os_tasks[OS_MAX_TASKS];
@@ -17,9 +26,26 @@ __ALIGNED(8) uint32_t os_task_stacks[OS_MAX_TASKS][OS_TASK_STACK_WORDS];
 OsTaskControlBlock * volatile os_current_task;
 static uint32_t os_task_count;
 static volatile uint32_t os_ticks_ms;
+static OsTaskControlBlock os_idle_task;
+__ALIGNED(8) static uint32_t os_idle_stack[OS_TASK_STACK_WORDS];
 
 void SysTick_Handler(void);
 uint32_t *os_select_next(void);
+
+static void request_context_switch(void)
+{
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+    __DSB();
+    __ISB();
+}
+
+static void idle_entry(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        __WFI();
+    }
+}
 
 /**
  * Initialize the stack for a new task.
@@ -51,22 +77,28 @@ static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, void *argumen
     return sp;
 }
 
-bool os_create_task(OsTaskEntry entry, const char *name, void *argument)
+static void initialize_task(OsTaskControlBlock *task, uint32_t *stack,
+                            OsTaskEntry entry, const char *name, void *argument,
+                            uint32_t priority)
 {
-    if (os_task_count >= OS_MAX_TASKS || entry == NULL || name == NULL) {
+    task->stack_base = stack;
+    task->stack_size = OS_TASK_STACK_WORDS;
+    task->name = name;
+    task->priority = priority;
+    task->wake_tick = 0U;
+    task->state = OS_TASK_READY;
+    task->saved_sp = initialize_stack(stack + task->stack_size, entry, argument);
+}
+
+bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_t priority)
+{
+    if (os_task_count >= OS_MAX_TASKS || entry == NULL || name == NULL ||
+        priority == OS_IDLE_PRIORITY) {
         return false;
     }
 
     const uint32_t id = os_task_count;
-    OsTaskControlBlock * const task = &os_tasks[id];
-
-    task->stack_base = os_task_stacks[id];
-    task->stack_size = OS_TASK_STACK_WORDS;
-    task->name = name;
-
-    // stack grows downwards, so initialize saved_sp to the top of the stack.
-    task->saved_sp = initialize_stack(task->stack_base + task->stack_size,
-                                      entry, argument);
+    initialize_task(&os_tasks[id], os_task_stacks[id], entry, name, argument, priority);
     ++os_task_count;
     return true;
 }
@@ -92,11 +124,13 @@ void os_init(void)
     SysTick->LOAD = SystemCoreClock / OS_TICK_HZ - 1U;
     os_ticks_ms = 0U;
     os_task_count = 0U;
-    os_current_task = &os_tasks[0];
+    initialize_task(&os_idle_task, os_idle_stack, idle_entry, "idle", NULL, OS_IDLE_PRIORITY);
+    os_current_task = &os_idle_task;
 }
 
 void os_start(void)
 {
+    os_select_next();
     SysTick->VAL = 0U;
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk |
                     SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
@@ -110,15 +144,44 @@ void os_start(void)
 
 void os_yield(void)
 {
-    // Trigger a PendSV exception to perform a context switch.
-    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
-    __DSB();
-    __ISB();
+    request_context_switch();
+}
+
+void os_delay_ms(uint32_t milliseconds)
+{
+    if (milliseconds == 0U) {
+        os_yield();
+        return;
+    }
+
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    OsTaskControlBlock * const task = os_current_task;
+    const uint32_t now = os_ticks_ms;
+    task->wake_tick = now + milliseconds;
+    task->state = OS_TASK_BLOCKED;
+    request_context_switch();
+    __set_PRIMASK(primask);
 }
 
 void SysTick_Handler(void)
 {
-    ++os_ticks_ms;
+    const uint32_t now = ++os_ticks_ms;
+    bool reschedule = false;
+
+    for (uint32_t id = 0U; id < os_task_count; ++id) {
+        OsTaskControlBlock * const task = &os_tasks[id];
+        if (task->state == OS_TASK_BLOCKED &&
+            (uint32_t)(now - task->wake_tick) < 0x80000000U) {
+            task->state = OS_TASK_READY;
+            if (task->priority < os_current_task->priority) {
+                reschedule = true;
+            }
+        }
+    }
+    if (reschedule) {
+        request_context_switch();
+    }
 }
 
 uint32_t os_time_ms(void)
@@ -128,9 +191,30 @@ uint32_t os_time_ms(void)
 
 uint32_t *os_select_next(void)
 {
-    ++os_current_task;
-    if (os_current_task == os_tasks + os_task_count) {
-        os_current_task = os_tasks;
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    OsTaskControlBlock *next = &os_idle_task;
+    uint32_t id = 0U;
+    if (os_current_task != &os_idle_task) {
+        id = (uint32_t)(os_current_task - os_tasks) + 1U;
+        if (id == os_task_count) {
+            id = 0U;
+        }
     }
-    return os_current_task->saved_sp;
+
+    /* Scan after the outgoing task so equal-priority peers can yield fairly. */
+    for (uint32_t scanned = 0U; scanned < os_task_count; ++scanned) {
+        OsTaskControlBlock * const task = &os_tasks[id];
+        if (task->state == OS_TASK_READY && task->priority < next->priority) {
+            next = task;
+        }
+        if (++id == os_task_count) {
+            id = 0U;
+        }
+    }
+    os_current_task = next;
+    uint32_t * const saved_sp = next->saved_sp;
+    __set_PRIMASK(primask);
+    return saved_sp;
 }

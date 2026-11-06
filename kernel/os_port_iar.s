@@ -11,7 +11,7 @@
         THUMB
 
 SVC_Handler
-        ; Start the first task from the context prepared by os_create_task.
+        ; os_start has selected the highest-priority ready task.
         LDR     R0, =os_current_task
         LDR     R0, [R0]
         LDR     R0, [R0]
@@ -83,8 +83,9 @@ PendSV_Handler
         STR     R0, [R1]
 
         /*
-        Step 2. [Software] Select the next registered task in round-robin order.
-        os_select_next updates os_current_task and returns its saved_sp in R0.
+        Step 2. [Software] Select the highest-priority ready task.
+        os_select_next scans peers in round-robin order, updates os_current_task,
+        and returns the incoming saved_sp in R0.
         */
         ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN
         ; across BL; the extra R3 word keeps the C call's MSP 8-byte aligned.

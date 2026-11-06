@@ -8,9 +8,12 @@
 typedef void (*OsTaskEntry)(void *argument);
 
 void os_init(void);
-bool os_create_task(OsTaskEntry entry, const char *name, void *argument);
+/* Smaller numbers run first; UINT32_MAX is reserved for the internal idle task. */
+bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_t priority);
 void os_start(void);
 void os_yield(void);
+/* Zero yields; nonzero delays must be less than 0x80000000 milliseconds. */
+void os_delay_ms(uint32_t milliseconds);
 uint32_t os_time_ms(void);
 
 #endif

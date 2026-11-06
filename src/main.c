@@ -16,15 +16,27 @@ static LedTaskArguments rgb_arguments = {1000U, board_shield_rgb_cycle};
 static void led_task(void *argument)
 {
     const LedTaskArguments * const arguments = argument;
-    uint32_t previous = os_time_ms();
 
     for (;;) {
-        const uint32_t now = os_time_ms();
-        if ((uint32_t)(now - previous) >= arguments->period_ms) {
-            previous = now;
-            arguments->update_led();
-        }
-        os_yield();
+        // os_delay_ms(arguments->period_ms);
+        arguments->update_led();
+    }
+}
+
+static void background_led_task(void *argument)
+{
+    const LedTaskArguments * const arguments = argument;
+    uint32_t previous = os_time_ms();
+
+    /* No yield or delay: higher-priority wakeups must preempt this loop. */
+    for (;;) {
+        // const uint32_t now = os_time_ms();
+        // if ((uint32_t)(now - previous) >= arguments->period_ms) {
+        //     previous = now;
+        //     arguments->update_led();
+        // }
+        os_delay_ms(arguments->period_ms);
+        arguments->update_led();
     }
 }
 
@@ -33,9 +45,9 @@ int main(void)
     board_init();
     os_init();
 
-    if (!os_create_task(led_task, "led3", &led3_arguments) ||
-        !os_create_task(led_task, "led2", &led2_arguments) ||
-        !os_create_task(led_task, "rgb", &rgb_arguments)) {
+    if (!os_create_task(background_led_task, "rgb", &rgb_arguments, 1U) ||
+        !os_create_task(led_task, "led3", &led3_arguments, 1U) ||
+        !os_create_task(led_task, "led2", &led2_arguments, 1U)) {
         return 1;
     }
 
