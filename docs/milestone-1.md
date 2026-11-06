@@ -3,6 +3,8 @@
 **Target:** STM32F746G-DISCO, STM32F746NG Cortex-M7, C and IAR assembly,
 ST-LINK/SWD.
 
+**Status:** accepted as the completed milestone 1 learning checkpoint.
+
 The initial two-task demonstration has been extended to configurable static
 tasks. This document describes the current lean implementation: named task
 control blocks, independent stacks, structure-pointer arguments, cooperative
@@ -19,6 +21,15 @@ round-robin switching, and a time-only SysTick clock.
 
 Generated build outputs are ignored by Git.
 
+## Reading guide
+
+1. [main.c](../src/main.c): task registration, argument structures, and the LED loop.
+2. [os.h](../kernel/os.h): initialization, registration, start, yield, and time.
+3. [os_config.h](../kernel/os_config.h): task capacity and per-task stack size.
+4. [os.c](../kernel/os.c): named TCBs, initial stacks, and round-robin selection.
+5. [os_port_iar.s](../kernel/os_port_iar.s): SVC, annotated PendSV, and exception return.
+6. [stm32f746ng.icf](../iar/stm32f746ng.icf): internal flash/DTCM and the MSP stack.
+
 ## Verification status
 
 The task-capacity update previously built with IAR Arm **9.32.1.338**:
@@ -26,7 +37,10 @@ The task-capacity update previously built with IAR Arm **9.32.1.338**:
 covered registration counts 1 through 10, capacity rejection, initial frames,
 and actual SVC/PendSV execution with 1, 2, 3, and 10 tasks. Each task completed
 512 turns with its argument structure and local state preserved.
-The user also confirmed the updated LED application works on the board.
+The user confirmed the earlier two-LED application works on the board and
+accepted the current three-task version as the completed milestone 1
+checkpoint. The optional exercises below are additional learning checks,
+not claims that every register or physical condition has been verified.
 
 Those are historical results, not a maintained test-suite command. The Python
 tests and their requirements were intentionally removed; no additional smoke
@@ -40,7 +54,8 @@ This remains a teaching kernel, not a production-ready RTOS.
 ## 1. Current scope and interface
 
 The default capacity is **10 privileged tasks**, each with a separate
-**256-word / 1 KiB stack**. The LED application registers only two of them.
+**256-word / 1 KiB stack**. The LED application registers three of them:
+`led3`, `led2`, and `rgb`.
 A separate 2 KiB `CSTACK` is the boot/exception MSP stack. Code and data use
 internal flash and DTCM RAM; no external memory is initialized.
 
@@ -62,7 +77,8 @@ The setup in [main.c](../src/main.c) is:
 board_init();
 os_init();
 if (!os_create_task(led_task, "led3", &led3_arguments) ||
-    !os_create_task(led_task, "led2", &led2_arguments)) {
+    !os_create_task(led_task, "led2", &led2_arguments) ||
+    !os_create_task(led_task, "rgb", &rgb_arguments)) {
     return 1;
 }
 os_start();
@@ -114,11 +130,12 @@ application values into a structure:
 ```c
 typedef struct {
     uint32_t period_ms;
-    void (*toggle_led)(void);
+    void (*update_led)(void);
 } LedTaskArguments;
 
 static LedTaskArguments led3_arguments = {800U, board_shield_led3_toggle};
 static LedTaskArguments led2_arguments = {300U, board_shield_led2_toggle};
+static LedTaskArguments rgb_arguments = {1000U, board_shield_rgb_cycle};
 ```
 
 The same entry function runs independently for each registration:
@@ -133,7 +150,7 @@ static void led_task(void *argument)
         const uint32_t now = os_time_ms();
         if ((uint32_t)(now - previous) >= arguments->period_ms) {
             previous = now;
-            arguments->toggle_led();
+            arguments->update_led();
         }
         os_yield();
     }
@@ -167,26 +184,45 @@ to them. The CPU's PSP is the live pointer while that task runs.
 N registered tasks rotate 0, 1, ..., N-1, 0. No priorities or ready lists
 are involved.
 
+This TCB-plus-stack arrangement follows the Cortex-M pattern used by
+[FreeRTOS task control blocks](https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/V11.1.0/tasks.c)
+and its [Cortex-M7 IAR port](https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/V11.1.0/portable/IAR/ARM_CM7/r0p1/portasm.s).
+The current kernel omits the priorities, ready/event lists, and FPU handling
+used by that more capable implementation.
+
 ST/CMSIS own the vendor reset handler, vector scaffolding, peripheral/core
 definitions, and system initialization. IAR owns C runtime initialization.
 Our code owns task frames and context switching. Neither HAL nor CubeMX
 generation is necessary. The vendored sources and licenses are described in
-`vendor\README.md`.
+[vendor documentation](../vendor/README.md).
 
 ### Shield LED demo
 
 The supplied Easy Module Shield V1 schematic assigns its two discrete LEDs
-to Arduino D12 and D13. Both are active high with existing series resistors:
+to Arduino D12 and D13 and the common-cathode RGB LED5 to D9, D10, and D11.
+All channels are active high with existing series resistors:
 
 | Task name | Shield LED | Discovery GPIO | Toggle every |
 | --- | --- | --- | --- |
 | `led3` | LED3 | D13 / PI1 | 800 ms |
 | `led2` | LED2 | D12 / PB14 | 300 ms |
+| `rgb` | RGB LED5 | D9 / PA15, D10 / PA8, D11 / PB15 | Change channel every 1,000 ms |
 
-`board_init` enables GPIOB/GPIOI and configures PB14/PI1 as push-pull outputs,
-initially low. Each argument structure supplies its corresponding toggle
-function. PI1 also drives the onboard green LD1, but the
-demo does not depend on seeing it under the shield.
+`board_init` enables GPIOA/GPIOB/GPIOI and configures the five LED pins as
+push-pull outputs, initially low. Each argument structure supplies its LED
+update function. PI1 also drives the onboard green LD1, but the demo does not
+depend on seeing it under the shield.
+
+The `rgb` registration reuses `led_task`, with an independent timestamp and
+stack. Its callback selects D9, then D10, then D11, one channel at a time.
+The first channel turns on after 1,000 ms; a repeating three-channel cycle
+takes three seconds. The schematic does not identify which channel is red, green,
+or blue, so the code uses header-pin order rather than an assumed color order.
+The GPIO mapping is defined in ST's
+[Discovery pin definitions](https://github.com/ARMmbed/mbed-os/blob/master/targets/TARGET_STM/TARGET_STM32F7/TARGET_STM32F746xG/TARGET_DISCO_F746NG/PinNames.h).
+RGB updates use BSRR writes limited to the RGB pins, leaving LED2's PB14
+state alone, and clear the channels before selecting the next one to avoid
+a brief mixed-color transition.
 
 The tasks still yield cooperatively. Their full blink cycles are 1.6 seconds
 and 0.6 seconds; a full on/off cycle requires two toggles. A late-running
@@ -303,7 +339,7 @@ version of this frame:
 Creation passes the empty stack top, `stack_base + stack_size`, to the
 initializer and stores its returned pointer in the TCB. For the initial
 aligned frame, `saved_sp = stack_base + stack_size - 16` in word arithmetic.
-Both LED tasks have the **same entry PC** but different argument addresses,
+All three LED tasks have the **same entry PC** but different argument addresses,
 names, stacks, and local variables.
 
 **TCB `saved_sp` must remain at byte offset zero.** The assembly's
@@ -429,18 +465,18 @@ or two exercise breakpoints enabled at a time to avoid exhausting hardware
 breakpoint comparators. Add code breakpoints by the public symbol names
 below, or navigate to them in Disassembly.
 
-### Exercise A: inspect both initial contexts
+### Exercise A: inspect the initial contexts
 
-Set a breakpoint at `os_start`, then Go. Both registrations have completed,
+Set a breakpoint at `os_start`, then Go. All three registrations have completed,
 but SVC and timer startup have not executed.
 
-Watch `os_tasks[0]`, `os_tasks[1]`, and `os_current_task`. The names should
-be `"led3"` and `"led2"`, each with a different stack base. View 16
+Watch `os_tasks[0]`, `os_tasks[1]`, `os_tasks[2]`, and `os_current_task`.
+The names should be `"led3"`, `"led2"`, and `"rgb"`, each with a different stack base. View 16
 little-endian 32-bit words starting at each `saved_sp` in Memory.
 
-Both entry PCs point at `led_task`. The word at `saved_sp + 8` is that task's
-argument-structure pointer, not 800 or 300. Follow it to inspect `period_ms`
-and `toggle_led`. The PC is word 14, xPSR is word 15 (`0x01000000`), and
+All three entry PCs point at `led_task`. The word at `saved_sp + 8` is that task's
+argument-structure pointer, not its period value. Follow it to inspect `period_ms`
+and `update_led`. The PC is word 14, xPSR is word 15 (`0x01000000`), and
 the other initial general-purpose register words and LR are zero.
 Each initial `saved_sp` is 16 words below its empty stack top.
 
@@ -496,7 +532,8 @@ function but R0 now points at `led2_arguments`, and PSP belongs to its
 independent stack. CONTROL remains 2 and IPSR becomes zero.
 
 Keep the exception-return breakpoint and Go once more. The `"led2"` task's first yield
-selects `"led3"` again in this two-registration demo. Before the return,
+selects `"rgb"` (`os_tasks[2]`), with R0 pointing at `rgb_arguments` on its
+initial entry. The next yield selects `"led3"` again. Before that return,
 compare its restored R4-R11 with the values recorded when it left.
 Hardware return restores its earlier frame, and the task continues its own
 loop rather than reinitializing `previous`. With more registrations, selection
@@ -519,7 +556,7 @@ Set a source breakpoint in `led_task` before its yield to inspect
 `arguments`, `arguments->period_ms`, `previous`, and `now`. Check the
 current TCB name to distinguish instances. Resume and revisit it:
 the timestamp must belong to that task and advance on its own LED interval.
-The two LEDs show the configured elapsed-time intervals.
+LED2/LED3 blink at their configured intervals while LED5 cycles its three channels.
 No firmware scheduling counter, panic record, or per-iteration register
 check is expected in this version.
 
@@ -567,9 +604,12 @@ instruction model did not simulate cache writebacks, so its successful
 context checks did not expose the physical failure. The cache guard is
 retained for correctness even though runtime diagnostics were removed.
 
-## 8. Learning checkpoint
+## 8. Completed checkpoint and optional learning exercises
 
-- [x] User confirmed the updated LED application runs on the target.
+- [x] User accepted milestone 1 as complete.
+- [x] User confirmed the earlier two-LED application runs on the target.
+- [ ] Confirm the RGB task cycles D9, D10, and D11 every 1,000 ms while
+  LED2/LED3 retain their 300/800 ms blink intervals.
 - [ ] Inspect each task's independent stack, argument pointer, and initial frame.
 - [ ] Thread PSP/privilege and handler MSP/IPSR observed directly.
 - [ ] Follow the five PendSV steps and compare saved/restored R4-R11.
@@ -577,7 +617,8 @@ retained for correctness even though runtime diagnostics were removed.
 - [ ] Inspect actual-count round-robin selection and wraparound.
 - [ ] Check that task-local timestamps belong to the correct argument structure.
 
-**Stop here.** Keep one before/after register snapshot and both stack ranges
+The unchecked items are optional follow-up exercises, not unfinished features.
+**Stop here.** Keep one before/after register snapshot and all three stack ranges
 from the demo as learning evidence. Configurable task capacity alone does not
 make this a mature RTOS: there is no preemption, blocking, IPC, protection,
 or runtime stack-error diagnosis. Add further mechanisms only after their
