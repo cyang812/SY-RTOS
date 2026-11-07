@@ -6,9 +6,11 @@
 
 The version before equal-priority time slicing is saved in commit `8a3cf18`.
 
-**Status:** the user confirmed the earlier priority-preemption and equal-priority
-time-slicing demos, plus the optimized startup hold/yield experiment on the
-board. Additional debugger acceptance exercises remain unverified.
+**Status:** complete as a user-approved learning checkpoint. The user confirmed
+the earlier priority-preemption and equal-priority time-slicing demos, plus the
+optimized startup hold/yield experiment on the board. The fairness and startup
+fixes have off-board validation; additional physical debugger exercises remain
+unverified.
 No firmware download, reset, or physical debugging is performed automatically.
 
 ## 1. Target and scope
@@ -69,11 +71,23 @@ necessarily the first registration.
 `os_yield` leaves the task READY and asks the scheduler to reconsider.
 If the current task still wins, yield returns without requesting PendSV.
 
-The selector scans application slots in circular order after the outgoing
-task and chooses the first ready task at the highest priority encountered.
-This lets equal-priority peers rotate at scheduling points. If the current
-task is the only ready task at its priority and no higher priority is ready,
-yield is a scheduling no-op.
+The selector scans a small array of application TCB pointers, initially in
+registration order, and chooses the first ready task at the highest priority.
+Only when `os_select_next` commits that selection does it move the chosen
+pointer to the end of the array. Blocked tasks stay in the array but are
+skipped; idle is not in it. The TCBs and stacks themselves never move.
+
+Moving a higher-priority task does not change the relative order of its
+lower-priority peers. For example, with H at priority 0 and A/B at priority 1,
+H can wake every tick without repeatedly restarting the peer scan at A:
+
+```text
+H blocks -> A runs -> tick wakes H -> H blocks -> B runs -> ...
+```
+
+The request precheck never changes this order or consumes a turn. If the
+current task is the only ready task at its priority and no higher priority
+is ready, yield is a scheduling no-op.
 
 On every SysTick, another ready task with the same priority causes a PendSV
 request even if the current task never yields or blocks. That is the new
@@ -107,8 +121,9 @@ It has its own TCB and `OS_TASK_STACK_WORDS` stack, outside the
 `OS_MAX_TASKS` application slots. The default configuration still supports
 10 application tasks; idle adds one more 1 KiB stack.
 
-The selector uses a linear scan of the registered tasks. There are no
-priority lists or bitmap queues in this learning version.
+The selector uses a linear scan of the registered tasks. Its scan-order array
+costs `OS_MAX_TASKS` pointers (40 bytes with the default Cortex-M configuration).
+There are no per-priority lists or bitmap queues in this learning version.
 
 ## 3. Application interface
 
@@ -193,6 +208,7 @@ os_yield() / os_delay_ms() / SysTick_Handler()
                                  v
                          os_select_next()
                            Re-evaluate selection
+                           Move selected task to end of scan order
                            Update os_current_task
                                  |
                                  v
@@ -224,7 +240,8 @@ latest state and then updates `os_current_task`. Repeated requests can
 coalesce into one pending exception, and intervening wakeups can change the
 candidate; the precheck is not a guarantee about which task later runs.
 The assembly save/restore path stays unconditional once PendSV is entered.
-Startup is separate: `os_start` selects the initial task and uses SVC.
+Startup is separate: `os_start` selects the initial task and uses SVC,
+with scheduling interrupts masked until the first context is installed.
 
 ### Why evaluate selection twice?
 
@@ -269,6 +286,23 @@ handlers finish and interrupt masks permit it.
 SVC has exception priority 0, SysTick 14, and PendSV 15 on this device.
 Exception priority numbers are distinct from application task priorities.
 
+### First-task startup: protect the first PSP
+
+`os_start` selects the first task with PRIMASK set. It then sets BASEPRI
+to encoded exception priority 1 (`0x10` on this device), starts SysTick,
+and clears PRIMASK so the priority-0 SVC can execute. BASEPRI still masks
+SysTick and PendSV, even if a tick becomes pending before the SVC instruction.
+
+SVC restores the first task's R4-R11, installs PSP and CONTROL, reclaims the
+boot MSP, and prepares EXC_RETURN. Only then does it clear BASEPRI. While
+SVC is active at priority 0, SysTick and PendSV still cannot preempt it.
+A pending tick can run on exception return, when the selected task frame
+and PSP are already valid.
+
+This startup-only BASEPRI mask is separate from the short PRIMASK critical
+sections used by the running scheduler. Task execution begins with both
+masks cleared.
+
 ### PendSV: the same context mechanism, a new policy
 
 The assembly save/restore instructions are unchanged. Hardware saves the
@@ -278,6 +312,8 @@ software frame, sets PSP, and returns through EXC_RETURN.
 
 `os_select_next` commits the highest-ready candidate returned by
 `find_next_ready_task`, or idle if no application task is ready.
+It advances scan order only for the selected application task, preserving
+equal-priority rotation across interruptions by other priority groups.
 Hardware exception return does not know task priorities; it restores
 whichever frame software selected.
 
@@ -297,6 +333,8 @@ them disabled.
 
 The shared linear scan now runs once for the precheck and again if PendSV
 executes; it avoids redundant exception entry, not all scheduler work.
+Moving the selected pointer to the end is also linear and happens only
+inside the selector's critical section.
 
 The public task operations still require unmasked interrupts: calling a
 blocking delay while holding an interrupt mask prevents the requested
@@ -391,7 +429,7 @@ Output is `iar\Debug\Exe\SY-RTOS.out`; memory placement and usage are in
 memory placement, and the hardware-confirmed conditional D-cache shutdown
 remain required.
 
-The first build of this implementation completed with zero errors and
+The final milestone 2 Debug build completed with zero errors and
 warnings. Source and emitted-instruction checks are not a physical
 preemption demonstration. No smoke-test suite was added or restored and
 the agent has not accessed the physical board.
@@ -405,6 +443,16 @@ priority-ordering, or register-restoration cases below.
 No new smoke tests were added or run. For the request optimization, the user
 confirmed that PendSV is first reached after the startup hold when RGB blocks,
 not on its same-task yields, and that normal LED operation then continues.
+
+During the fairness and startup fixes, a temporary host regression harness
+compiled the actual kernel C with mocked CMSIS registers and interrupt masks.
+It reproduced A/B starvation across H's one-tick delays and an injected tick
+requesting PendSV before first-PSP setup in the checkpoint version. Both
+targeted checks passed after the fixes. The temporary harness was removed after
+validation; no test suite was added. The final IAR build's emitted instructions
+were checked separately for startup masking and SVC's unmask-after-PSP order. These checks
+do not execute the ARM exception-return sequence or establish physical timing;
+the board exercises below remain user-owned.
 
 ## 7. User-owned acceptance exercises
 
@@ -461,7 +509,35 @@ loop iteration count is irrelevant.
 Do not use stepping time as elapsed-running time: let the target run normally
 to observe the phase and pause afterward.
 
+### E. Peer fairness across frequent higher-priority wakeups
+
+Temporarily set RGB's period to 1 ms, keeping RGB at priority 0 and both
+polling LEDs at priority 1. After the startup hold, RGB must block, wake on
+the next tick, and block again after its short update. Both polling tasks
+must still be selected in turn between RGB activations; repeatedly selecting
+only `led3` is the old scan-origin bug.
+
+Inspect `os_task_order` in the debugger: selecting RGB must not reset the
+relative order of the two polling tasks. Repeated request prechecks must
+not move any pointer. Restore RGB's 1,000 ms period afterward.
+
+### F. Pending tick during first-task startup
+
+For this focused exercise, temporarily give two tasks the same highest
+priority so a tick can request peer rotation. Break immediately before
+`os_start` clears PRIMASK, after SysTick has been enabled. Use the debugger
+to set `PENDSTSET` by writing `0x04000000` to SCB ICSR.
+
+Observe BASEPRI `0x10`: after PRIMASK clears, the tick must remain pending
+until SVC has installed the first PSP. In SVC, check that PSP, CONTROL and
+EXC_RETURN are prepared before BASEPRI becomes zero. A pending tick may then
+tail-chain on exception return; PendSV must never save through an
+uninitialized PSP. Restore the normal task priorities afterward.
+
 ## Acceptance status
+
+The user approved closing milestone 2 as a learning checkpoint. The checklist
+records verification evidence, not assumed completion of every physical exercise.
 
 - [x] Earlier higher-priority wakeup demonstration ran on the board (user confirmation).
 - [x] Earlier equal-priority polling LED tasks both ran without yield/delay,
@@ -474,6 +550,8 @@ to observe the phase and pause afterward.
 - [ ] Idle runs when all application tasks are delayed.
 - [ ] Tick-based slicing skips blocked peers and does not give turns to lower priorities.
 - [ ] SysTick never directly selects or restores a different task.
+- [ ] Equal-priority peers still alternate across one-tick higher-priority wakeups.
+- [ ] A pending startup tick cannot enter PendSV before first-PSP setup.
 
 Do not treat this implementation as a production RTOS. Further event
 blocking, synchronization, IPC, protection, and runtime robustness need

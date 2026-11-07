@@ -25,6 +25,10 @@ SVC_Handler
         LDR     R0, [R0]
         MSR     MSP, R0
         LDR     LR, =0xFFFFFFFD
+        ; The first context is complete; lower-priority scheduling may now run.
+        MOVS    R0, #0
+        MSR     BASEPRI, R0
+        ISB
         BX      LR
 
 PendSV_Handler
@@ -84,7 +88,7 @@ PendSV_Handler
 
         /*
         Step 2. [Software] Select the highest-priority ready task.
-        os_select_next scans peers in round-robin order, updates os_current_task,
+        os_select_next rotates the selected task behind its peers, updates os_current_task,
         and returns the incoming saved_sp in R0.
         */
         ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN

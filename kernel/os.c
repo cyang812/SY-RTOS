@@ -2,6 +2,9 @@
 #include "stm32f7xx.h"
 #include "os.h"
 
+// ---------------------------------------------------------------------------
+// file-local definitions and constants
+// ---------------------------------------------------------------------------
 #define OS_TICK_HZ           1000U
 #define OS_IDLE_PRIORITY     UINT32_MAX
 
@@ -21,37 +24,40 @@ typedef struct {
     volatile OsTaskState state;
 } OsTaskControlBlock;
 
-OsTaskControlBlock os_tasks[OS_MAX_TASKS];
-__ALIGNED(8) uint32_t os_task_stacks[OS_MAX_TASKS][OS_TASK_STACK_WORDS];
-OsTaskControlBlock * volatile os_current_task;
+// ---------------------------------------------------------------------------
+// static variables
+// ---------------------------------------------------------------------------
 static uint32_t os_task_count;
+static OsTaskControlBlock *os_task_order[OS_MAX_TASKS];
 static volatile uint32_t os_ticks_ms;
 static OsTaskControlBlock os_idle_task;
 __ALIGNED(8) static uint32_t os_idle_stack[OS_TASK_STACK_WORDS];
+static OsTaskControlBlock os_tasks[OS_MAX_TASKS];
+__ALIGNED(8) static uint32_t os_task_stacks[OS_MAX_TASKS][OS_TASK_STACK_WORDS];
 
+// ---------------------------------------------------------------------------
+// global variables,  shared with assembly code
+// ---------------------------------------------------------------------------
+OsTaskControlBlock * volatile os_current_task;
+
+// ---------------------------------------------------------------------------
+// function prototypes for global functions, shared with assembly code
+// ---------------------------------------------------------------------------
 void SysTick_Handler(void);
 uint32_t *os_select_next(void);
 
+// ---------------------------------------------------------------------------
+// static function region: functions that are only used within this file
+// ---------------------------------------------------------------------------
 /* Call with interrupts masked; finding a candidate does not select it yet. */
-static OsTaskControlBlock *find_next_ready_task(const OsTaskControlBlock *current)
+static OsTaskControlBlock *find_next_ready_task(void)
 {
     OsTaskControlBlock *next = &os_idle_task;
-    uint32_t id = 0U;
-    if (current != &os_idle_task) {
-        id = (uint32_t)(current - os_tasks) + 1U;
-        if (id == os_task_count) {
-            id = 0U;
-        }
-    }
 
-    /* Scan after the outgoing task so equal-priority peers can yield fairly. */
-    for (uint32_t scanned = 0U; scanned < os_task_count; ++scanned) {
-        OsTaskControlBlock * const task = &os_tasks[id];
+    for (uint32_t id = 0U; id < os_task_count; ++id) {
+        OsTaskControlBlock * const task = os_task_order[id];
         if (task->state == OS_TASK_READY && task->priority < next->priority) {
             next = task;
-        }
-        if (++id == os_task_count) {
-            id = 0U;
         }
     }
     return next;
@@ -62,7 +68,7 @@ static void request_context_switch(void)
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
     OsTaskControlBlock * const current = os_current_task;
-    if (find_next_ready_task(current) != current) {
+    if (find_next_ready_task() != current) {
         SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
         __DSB();
         __ISB();
@@ -96,7 +102,7 @@ static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, void *argumen
     *--sp = 0U;                                /* R3 */
     *--sp = 0U;                                /* R2 */
     *--sp = 0U;                                /* R1 */
-    *--sp = (uint32_t)(uintptr_t)argument;       /* R0: argument pointer */
+    *--sp = (uint32_t)(uintptr_t)argument;     /* R0: argument pointer */
 
     /* PendSV's software frame: R11 down to R4 as the pointer descends. */
     for (uint32_t i = 0U; i < 8U; ++i) {
@@ -112,14 +118,21 @@ static void initialize_task(OsTaskControlBlock *task, uint32_t *stack,
                             OsTaskEntry entry, const char *name, void *argument,
                             uint32_t priority)
 {
+    // initialize the task control block fields
     task->stack_base = stack;
     task->stack_size = OS_TASK_STACK_WORDS;
     task->name = name;
     task->priority = priority;
     task->wake_tick = 0U;
     task->state = OS_TASK_READY;
+
+    // initialize the task's stack pointer with the initial context
     task->saved_sp = initialize_stack(stack + task->stack_size, entry, argument);
 }
+
+// ---------------------------------------------------------------------------
+// Public API region: functions that are exposed for use outside this file
+// ---------------------------------------------------------------------------
 
 bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_t priority)
 {
@@ -130,6 +143,7 @@ bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_
 
     const uint32_t id = os_task_count;
     initialize_task(&os_tasks[id], os_task_stacks[id], entry, name, argument, priority);
+    os_task_order[id] = &os_tasks[id];
     ++os_task_count;
     return true;
 }
@@ -155,17 +169,21 @@ void os_init(void)
     SysTick->LOAD = SystemCoreClock / OS_TICK_HZ - 1U;
     os_ticks_ms = 0U;
     os_task_count = 0U;
+
+    // create and initialize the idle task
     initialize_task(&os_idle_task, os_idle_stack, idle_entry, "idle", NULL, OS_IDLE_PRIORITY);
     os_current_task = &os_idle_task;
 }
 
 void os_start(void)
 {
+    __disable_irq();
     os_select_next();
+    /* Allow priority-0 SVC, but defer scheduling until it installs the first PSP. */
+    __set_BASEPRI(1U << (8U - __NVIC_PRIO_BITS));
     SysTick->VAL = 0U;
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk |
                     SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
-    __set_BASEPRI(0U);
     __set_FAULTMASK(0U);
     __enable_irq();
 
@@ -220,7 +238,19 @@ uint32_t *os_select_next(void)
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
 
-    OsTaskControlBlock * const next = find_next_ready_task(os_current_task);
+    OsTaskControlBlock * const next = find_next_ready_task();
+
+    /* Only a committed selection consumes a turn; other priorities keep their order. */
+    for (uint32_t id = 0U; id < os_task_count; ++id) {
+        if (os_task_order[id] == next) {
+            for (uint32_t following = id + 1U; following < os_task_count; ++following) {
+                os_task_order[following - 1U] = os_task_order[following];
+            }
+            os_task_order[os_task_count - 1U] = next;
+            break;
+        }
+    }
+
     os_current_task = next;
     uint32_t * const saved_sp = next->saved_sp;
     __set_PRIMASK(primask);
