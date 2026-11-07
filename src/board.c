@@ -48,7 +48,9 @@ void board_shield_led3_toggle(void)
 
 void board_shield_led2_toggle(void)
 {
-    GPIOB->ODR ^= 1U << 14;
+    const uint32_t pin = 1U << 14;
+    /* RGB shares GPIOB; do not write back a stale value for its PB15 pin. */
+    GPIOB->BSRR = (GPIOB->ODR & pin) != 0U ? (pin << 16) : pin;
 }
 
 void board_shield_rgb_cycle(void)
