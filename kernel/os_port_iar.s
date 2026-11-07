@@ -1,0 +1,112 @@
+        MODULE  os_port
+
+        EXTERN  __vector_table
+        EXTERN  os_current_task
+        EXTERN  os_select_next
+
+        PUBLIC  SVC_Handler
+        PUBLIC  PendSV_Handler
+
+        SECTION .text:CODE:NOROOT(2)
+        THUMB
+
+SVC_Handler
+        ; Start the first task from the context prepared by os_create_task.
+        LDR     R0, =os_current_task
+        LDR     R0, [R0]
+        LDR     R0, [R0]
+        LDMIA   R0!, {R4-R11}
+        MSR     PSP, R0
+        MOVS    R0, #2
+        MSR     CONTROL, R0
+        ISB
+        ; Boot never resumes; reclaim its abandoned MSP call/exception frames.
+        LDR     R0, =__vector_table
+        LDR     R0, [R0]
+        MSR     MSP, R0
+        LDR     LR, =0xFFFFFFFD
+        BX      LR
+
+PendSV_Handler
+        /*
+        Step 0. [Hardware] Before this handler runs, the CPU core automatically saves
+        outgoing R0-R3, R12, task LR, PC and xPSR on the task's PSP stack.
+        */
+        ; The NVIC determines exception priority; the core performs stacking.
+        ; P is PSP before exception entry; this diagram assumes 8-byte alignment.
+        ; Address   +------------------+
+        ; P         | previous stack   | <- PSP before exception entry
+        ;           +------------------+
+        ; P -  4    | xPSR             | hardware frame
+        ; P -  8    | PC (resume point)|
+        ; P - 12    | LR (task's LR)   |
+        ; P - 16    | R12              |
+        ; P - 20    | R3               |
+        ; P - 24    | R2               |
+        ; P - 28    | R1               |
+        ; P - 32    | R0               | <- PSP on PendSV entry
+        ;           +------------------+
+
+        /*
+        Step 0.1. [Hardware] The CPU sets LR to EXC_RETURN(0xFFFFFFFD) automatically when it enters PendSV
+        before the first handler instruction runs.
+        Return to Thread mode.
+        Restore from PSP.
+        Use the basic integer exception frame
+        */
+
+        ; Registers saved by the software (PendSV_Handler):
+        ;           +------------------+
+        ; P - 36    | R11              | software frame, added by STMDB below
+        ; P - 40    | R10              |
+        ; P - 44    | R9               |
+        ; P - 48    | R8               |
+        ; P - 52    | R7               |
+        ; P - 56    | R6               |
+        ; P - 60    | R5               |
+        ; P - 64    | R4               | <- outgoing TCB.saved_sp
+        ;           +------------------+
+        ; With alignment padding, stacked xPSR[9] is set and saved_sp = P - 68.
+
+        /*
+        Step 1. [Software] Software saves outgoing R4-R11 and records the resulting
+        stack pointer in the outgoing TCB.
+        */
+        ; First load the address of the global, then the current task's TCB.
+        LDR     R1, =os_current_task
+        LDR     R1, [R1]
+        ; Read PSP into R0. STMDB writes below that address and subtracts 32
+        ; from R0, not PSP itself. Handler instructions still use MSP as SP.
+        MRS     R0, PSP
+        STMDB   R0!, {R4-R11}
+        ; OsTaskControlBlock.saved_sp is first; stack metadata follows it.
+        STR     R0, [R1]
+
+        /*
+        Step 2. [Software] Select the next registered task in round-robin order.
+        os_select_next updates os_current_task and returns its saved_sp in R0.
+        */
+        ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN
+        ; across BL; the extra R3 word keeps the C call's MSP 8-byte aligned.
+        PUSH    {R3, LR}          ; Preserve that value on MSP, LR is 0xFFFFFFFD
+        BL      os_select_next    ; LR becomes an ordinary function-return address
+        POP     {R3, LR}          ; Restore LR = 0xFFFFFFFD
+
+        /*
+        Step 3. [Software] Software restores incoming R4-R11, then sets PSP to the
+        incoming hardware frame. Other registers have not been restored yet.
+        */
+        ; R0 is the incoming saved_sp. Restore its software frame first.
+        LDMIA   R0!, {R4-R11}
+        MSR     PSP, R0
+
+        /*
+        Step 4. [Hardware] BX LR with EXC_RETURN (0xFFFFFFFD) tells the core to restore
+        R0-R3, R12, task LR, PC and xPSR from PSP, remove any alignment padding,
+        and resume the incoming task in Thread mode. It is not a normal return
+        to the instruction after the BL above.
+        */
+        BX      LR
+
+        LTORG
+        END

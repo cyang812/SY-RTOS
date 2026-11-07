@@ -1,0 +1,8 @@
+iar/Debug/
+iar/settings/
+iar/*.dep
+iar/*.ewt
+iar/*.ewp.bak
+iar/*.ewd.bak
+__pycache__/
+.venv/

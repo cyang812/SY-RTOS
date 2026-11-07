@@ -1,0 +1,2 @@
+vendor/stm32f7/** -text
+vendor/cmsis/** -text
