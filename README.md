@@ -9,7 +9,7 @@ This is a learning project, not a production-ready RTOS.
 | Milestone | Status | Focus |
 | --- | --- | --- |
 | [1: Cooperative task switching](docs/milestone-1.md) | Complete | Static tasks, independent stacks, explicit yield, and time-only SysTick |
-| [2: Fixed-priority preemption](docs/milestone-2.md) | Implemented; preemption demo verified on board | Priorities, delay/wakeup, preemptive scheduling, and idle |
+| [2: Fixed-priority preemption](docs/milestone-2.md) | Implemented; time-slicing demo verified on board | Priorities, equal-priority time slicing, delay/wakeup, and idle |
 
 Implementation details, build instructions, and debugger exercises belong in
 the milestone documents.

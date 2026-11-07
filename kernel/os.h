@@ -11,6 +11,7 @@ void os_init(void);
 /* Smaller numbers run first; UINT32_MAX is reserved for the internal idle task. */
 bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_t priority);
 void os_start(void);
+/* PendSV is requested only if another ready task (or idle) would be selected. */
 void os_yield(void);
 /* Zero yields; nonzero delays must be less than 0x80000000 milliseconds. */
 void os_delay_ms(uint32_t milliseconds);

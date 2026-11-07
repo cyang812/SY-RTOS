@@ -4,10 +4,12 @@
 **Branch:** `milestone2`, based on the completed `milestone1` checkpoint
 `d3989c0`.
 
-**Status:** implemented; the user confirmed the default LED preemption demo
-works on the board. The additional debugger acceptance exercises remain
-unverified. No firmware download, reset, or physical debugging is performed
-automatically.
+The version before equal-priority time slicing is saved in commit `8a3cf18`.
+
+**Status:** the user confirmed the earlier priority-preemption and equal-priority
+time-slicing demos, plus the optimized startup hold/yield experiment on the
+board. Additional debugger acceptance exercises remain unverified.
+No firmware download, reset, or physical debugging is performed automatically.
 
 ## 1. Target and scope
 
@@ -21,10 +23,11 @@ Included:
 - Fixed priorities assigned during static task registration.
 - READY/BLOCKED task state and a minimal `os_delay_ms`.
 - SysTick wakeups and priority-driven PendSV requests.
+- One-tick (1 ms) round-robin time slicing between ready tasks of equal priority.
 - An internal idle task for the all-delayed case.
 - Short critical sections protecting scheduler updates.
 
-Not included: equal-priority tick time slicing, general event waits, IPC,
+Not included: configurable or per-task quantum lengths, general event waits, IPC,
 mutexes, queues, priority inheritance, dynamic priorities, task deletion,
 heap allocation, FPU context support, or MPU isolation.
 
@@ -61,24 +64,39 @@ distinguishing their wakeup conditions from timer deadlines.
 At startup, the selector chooses the highest-priority ready task, not
 necessarily the first registration.
 
-### Equal-priority tasks and yield
+### Equal-priority time slicing and yield
 
-`os_yield` requests PendSV without changing readiness.
+`os_yield` leaves the task READY and asks the scheduler to reconsider.
+If the current task still wins, yield returns without requesting PendSV.
 
 The selector scans application slots in circular order after the outgoing
 task and chooses the first ready task at the highest priority encountered.
 This lets equal-priority peers rotate at scheduling points. If the current
 task is the only ready task at its priority and no higher priority is ready,
-yield selects it again.
+yield is a scheduling no-op.
+
+On every SysTick, another ready task with the same priority causes a PendSV
+request even if the current task never yields or blocks. That is the new
+time-slicing policy. A blocked peer does not qualify, but a peer whose delay
+expires on this tick can qualify after it is marked ready.
 
 **Yield does not donate CPU time to lower-priority tasks while a higher
 priority remains ready.** A permanently ready high-priority task may starve
 all lower priorities.
 
-There is no timer-driven rotation between equal-priority peers. Waking a
-task at the current priority makes it ready but does not itself request a
-switch; it waits for a later scheduling point. Selection may also occur
-because a higher-priority task becomes ready or another task delays.
+Time slicing does not weaken this rule: only the highest-priority ready group
+shares CPU turns. A newly ready task with a smaller numeric priority still
+preempts without waiting for equal-priority rotation.
+
+The quantum is one existing 1 ms tick interval, not a configurable CPU-time
+budget. A turn starts whenever a task is selected and can end at the next
+tick; its first interval can therefore be less than a full millisecond.
+There is no remaining-slice counter to save in the TCB. Explicit yield or
+delay may end a turn earlier. Interrupt service and interrupt masking can
+delay PendSV, so this is not a guaranteed 1 ms execution-time allowance.
+
+If no other ready task has equal or higher priority, SysTick advances time
+and checks wakeups without requesting an unnecessary context switch.
 
 ### Idle
 
@@ -145,18 +163,91 @@ Application execution and scheduling latency can extend a repeating period.
 
 ## 4. Who does what
 
+### Architecture: request, select, switch
+
+The responsibilities are separate:
+
+- **Triggers:** when should scheduling be reconsidered, and what state changes first?
+- **Scheduler policy:** which ready task should run?
+- **PendSV:** how is the selected task's CPU context restored?
+
+```text
+os_yield() / os_delay_ms() / SysTick_Handler()
+                         |
+                         v
+               request_context_switch()
+                 find_next_ready_task()
+                 compare candidate with current
+                         |
+                 +-------+-------+
+                 |               |
+                Same          Different
+                 |               |
+              Return        Set PendSV pending
+          (no new request)        |
+                                 v
+                         PendSV_Handler
+                           Hardware frame on PSP (*)
+                           Save R4-R11 and saved_sp
+                                 |
+                                 v
+                         os_select_next()
+                           Re-evaluate selection
+                           Update os_current_task
+                                 |
+                                 v
+                         Restore selected R4-R11 and PSP
+                         Hardware exception return
+```
+
+`(*)` Hardware stacks the task's basic frame on exception entry, before
+handler instructions execute. If SysTick requests PendSV, that frame may
+already be on PSP from SysTick entry; exception tail-chaining can reuse it
+rather than unstacking and stacking the task again.
+
 ### What requests PendSV
 
 | Source | When it requests a switch |
 | --- | --- |
-| `os_yield()` | Always; the task remains ready. |
-| `os_delay_ms(n)` | For nonzero `n`, after marking the task delayed. Zero calls yield instead. |
-| `SysTick_Handler()` | Only when a due task becomes ready with a smaller priority number than the current task. |
+| `os_yield()` | Only if the shared scheduler policy would choose another task; the caller remains READY. |
+| `os_delay_ms(n)` | For nonzero `n`, after marking the task BLOCKED: another ready task or idle must run. Zero uses the yield policy. |
+| `SysTick_Handler()` | After processing deadline wakeups, the same policy requests PendSV only if another task would be chosen. Equal-priority peers still rotate each tick; higher priorities still preempt. |
 
-A PendSV request does not guarantee that a different task will be selected:
-yield may select the same task again. Repeated requests can coalesce into
-one pending exception. Startup is separate: `os_start` selects the initial
-task and uses SVC.
+`find_next_ready_task` is the single highest-ready selection policy.
+`request_context_switch` uses it to check whether a switch is useful, without
+changing `os_current_task` or caching an incoming TCB. If the candidate differs,
+it sets `PENDSVSET`. Otherwise it leaves ICSR alone, including any switch
+request that was already pending.
+
+PendSV calls `os_select_next`, which uses the same policy again against the
+latest state and then updates `os_current_task`. Repeated requests can
+coalesce into one pending exception, and intervening wakeups can change the
+candidate; the precheck is not a guarantee about which task later runs.
+The assembly save/restore path stays unconditional once PendSV is entered.
+Startup is separate: `os_start` selects the initial task and uses SVC.
+
+### Why evaluate selection twice?
+
+The request precheck answers **"Would a switch be useful?"** It does not
+commit the candidate. Selection inside PendSV answers **"Who should run now?"**
+
+For example:
+
+1. Task A yields; the precheck finds ready peer B and pends PendSV.
+2. Before PendSV runs, SysTick wakes task C with higher priority than B.
+3. PendSV calls `os_select_next`, which re-evaluates the latest ready tasks
+   and selects C rather than the earlier candidate B.
+
+Calling `os_select_next` does not request another PendSV; it commits the
+incoming task for the handler already executing. Each scan is protected
+against concurrent scheduler updates, but state can change between scans.
+If a higher-priority task wakes after selection, its wakeup can pend a
+further PendSV.
+
+This is deliberately different from always entering PendSV and checking
+for an unchanged task there. Our precheck can avoid exception entry
+entirely. Once PendSV runs, hardware stacking and the software R4-R11 save
+precede `os_select_next`; there is no same-task fast path inside this handler.
 
 ### SysTick: time, wakeup, scheduling request
 
@@ -164,8 +255,12 @@ At each 1 ms tick, the handler:
 
 1. Advances `os_ticks_ms`.
 2. Finds delayed tasks whose deadlines are due and marks them ready.
-3. Requests PendSV if a newly ready task has higher priority than the
-   currently selected task.
+3. Calls the shared request helper, which scans the ready tasks and requests
+   PendSV only if the selected candidate would differ from current.
+
+This includes already-ready peers, not just newly unblocked tasks. Comparing
+only newly awakened tasks would leave a continuous equal-priority loop able
+to starve its peer, as in the saved no-time-slicing experiment.
 
 It does **not** change `os_current_task` or save/restore a different task.
 The switch occurs when pending PendSV can execute, after higher-priority
@@ -181,20 +276,27 @@ basic frame on the interrupted task's PSP; software saves R4-R11 and the
 outgoing saved SP. The handler calls `os_select_next`, restores the selected
 software frame, sets PSP, and returns through EXC_RETURN.
 
-`os_select_next` now chooses the highest-priority ready task, or idle if
-none is ready. Hardware exception return does not know task priorities;
-it restores whichever frame software selected.
+`os_select_next` commits the highest-ready candidate returned by
+`find_next_ready_task`, or idle if no application task is ready.
+Hardware exception return does not know task priorities; it restores
+whichever frame software selected.
 
 ### Critical sections
 
 `os_delay_ms` must publish a deadline and BLOCKED state consistently with
-SysTick. The selector must scan readiness and update `os_current_task`
-consistently with wakeups.
+SysTick. Both the request precheck and actual selection must inspect
+readiness consistently with wakeups.
 
-Both operations save PRIMASK, disable maskable interrupts briefly, update
-their shared scheduler data, and restore the previous PRIMASK. Delay also
-pends the switch before restoring the mask. They do not blindly enable
-interrupts if the caller had them disabled.
+The delay operation, request helper, and selector each save PRIMASK, disable
+maskable interrupts briefly, perform their scheduler operation, and restore
+the previous PRIMASK. The read-only candidate helper is called only while
+interrupts are masked. Delay calls the request helper inside its own critical
+section; restoring the nested mask keeps interrupts disabled until the outer
+operation finishes. They do not blindly enable interrupts if the caller had
+them disabled.
+
+The shared linear scan now runs once for the precheck and again if PendSV
+executes; it avoids redundant exception entry, not all scheduler work.
 
 The public task operations still require unmasked interrupts: calling a
 blocking delay while holding an interrupt mask prevents the requested
@@ -205,32 +307,74 @@ priority wakes after selection but before exception return, it can pend a
 further PendSV; it does not mutate the selected frame or perform a switch
 inside SysTick.
 
-## 5. LED preemption demonstration
+## 5. Combined priority, yield, and time-slicing demonstration
 
-The [application](../src/main.c) keeps the same GPIOs and intervals:
+The [application](../src/main.c) keeps two equal-priority polling LED tasks
+and raises the RGB task to priority 0 for a startup yield experiment:
 
 | Task | Priority | Behavior |
 | --- | --- | --- |
-| `led3` | 0 (highest) | Delay 800 ms, toggle shield LED3 on PI1/D13, repeat |
-| `led2` | 1 | Delay 300 ms, toggle shield LED2 on PB14/D12, repeat |
-| `rgb` | 2 | Busy-poll time and cycle RGB channels every 1,000 ms; never yield or delay |
+| `rgb` | 0 (highest) | Remain READY and yield for a one-time 3,000 ms hold; afterward delay 1,000 ms between channel changes |
+| `led3` | 1 | Busy-poll time and toggle shield LED3 on PI1/D13 every 800 ms; no yield or delay |
+| `led2` | 1 | Busy-poll time and toggle shield LED2 on PB14/D12 every 300 ms; no yield or delay |
 | `idle` | `UINT32_MAX` (lowest) | Wait for interrupts when no application task is ready |
 
-The two higher-priority tasks use the same delaying entry function:
+The two single-color tasks share the `led_task` entry:
 
 ```c
+uint32_t previous = os_time_ms();
 for (;;) {
-    os_delay_ms(arguments->period_ms);
-    arguments->update_led();
+    const uint32_t now = os_time_ms();
+    if ((uint32_t)(now - previous) >= arguments->period_ms) {
+        previous = now;
+        arguments->update_led();
+    }
 }
 ```
 
-The lowest-priority RGB task deliberately retains a non-yielding polling
-loop. If the single-color LEDs keep blinking while RGB runs, their wakeups
-are taking CPU time without cooperation from that loop.
+Neither loop calls yield or delay. Their elapsed-time checks make the
+blinking visible without voluntarily releasing the CPU. The first LED task
+would occupy the CPU forever in the saved no-time-slicing experiment.
+With slicing, both run because SysTick requests peer rotation.
 
-The default RGB task is always ready, so idle is not expected to run during
-normal steady-state demonstration. This is intentional, not an idle fault.
+RGB uses the separate `delayed_led_task` entry. It leaves the ready group
+while blocked and preempts the polling tasks when its deadline expires.
+
+Before that normal loop, RGB performs a one-time startup hold:
+
+```c
+const uint32_t hold_ms = 3000U;
+const uint32_t hold_start = os_time_ms();
+while ((uint32_t)(os_time_ms() - hold_start) < hold_ms) {
+    /* Application RGB update, when its own period is due. */
+    os_yield();
+}
+```
+
+RGB remains READY at priority 0. The request precheck finds that RGB would
+still win, so each yield returns without entering PendSV. Neither priority-1
+task starts during the hold. SysTick and other eligible interrupts still
+execute; the experiment does not disable interrupts or freeze the clock.
+
+The hold ends when elapsed time reaches 3,000 ms. RGB then enters its
+existing nonzero-delay loop and becomes BLOCKED, allowing the two polling
+LED tasks to start and time-slice. The startup hold is not repeated on
+each RGB wakeup. Change `hold_ms` in the application to adjust this phase.
+
+Counting `while (counter--)` measures iterations, not elapsed milliseconds.
+In particular, `os_yield()` is neither a sleep nor a one-tick wait. Before
+request filtering, this path repeatedly saved and restored the same task;
+now it simply scans and returns when no handoff is needed.
+
+LED2 and RGB share GPIOB. LED2 uses a BSRR set/reset write for PB14 only,
+rather than writing back the whole output register: otherwise a preempted
+read-modify-write could overwrite RGB's newer PB15 state. Each pin still
+has a single task owner.
+
+The two polling LED tasks remain ready, so idle is not expected to run in
+the default demonstration. Lowering RGB's priority would intentionally let
+those ready higher-priority peers starve it; time slicing is not global
+round-robin across priorities.
 
 ## 6. Build and verification limits
 
@@ -252,57 +396,83 @@ warnings. Source and emitted-instruction checks are not a physical
 preemption demonstration. No smoke-test suite was added or restored and
 the agent has not accessed the physical board.
 
-The user downloaded the firmware and confirmed all three LED tasks run.
-This confirms the default demonstration operates while the lower-priority
-RGB loop contains no yield or delay. It does not by itself establish the
-idle, equal-priority, or detailed register-restoration checks below.
+The user previously confirmed the higher-priority wakeup demonstration,
+before changing task priorities and removing delays. The user then downloaded
+the equal-priority time-slicing build and confirmed both polling LEDs blink
+and RGB continues cycling. That confirmation predates the new priority-0
+startup hold. It does not establish the hold interval or all idle,
+priority-ordering, or register-restoration cases below.
+No new smoke tests were added or run. For the request optimization, the user
+confirmed that PendSV is first reached after the startup hold when RGB blocks,
+not on its same-task yields, and that normal LED operation then continues.
 
 ## 7. User-owned acceptance exercises
 
 Download and Debug (`Ctrl+D`), then Go (`F5`) with exercise breakpoints
 disabled when observing LED timing. Pause without resetting to inspect state.
 
-### A. Higher-priority wakeup preempts a non-yielding task
+### A. Equal-priority peers rotate without yielding
 
-1. Confirm LED3/LED2 blink and RGB cycles.
-2. Break in `background_led_task`. It has no call to yield or delay.
-3. Disable that breakpoint and break in a single-color LED callback.
-4. Go: the callback should be reached after its delayed task wakes.
-5. In PendSV, inspect the RGB saved frame and the selected higher-priority
-   TCB; compare saved/restored registers as in milestone 1.
-6. After the higher-priority task delays again, RGB should resume its prior
-   execution, not restart its entry function.
+1. Let the three-second startup hold finish, then confirm LED3/LED2 blink and RGB cycles.
+2. Break in `led_task`. Both polling instances have no yield or delay.
+3. Use `os_current_task->name` to distinguish `"led3"` and `"led2"`.
+4. Break in `request_context_switch` during the tick: observe the candidate
+   differ from current because an equal-priority peer is READY, even when
+   no delay expires.
+5. In PendSV, compare outgoing/incoming stacks and registers as in milestone 1.
+6. Observe priority-0 RGB becoming BLOCKED, then READY at its deadline and
+   preempting the priority-1 polling tasks.
 
 Blinking alone does not establish exact register restoration or timing.
+Disable the tick breakpoint when observing LED timing.
 
-### B. Observe idle when every application task delays
+### B. Higher priorities still preempt
 
-For this focused manual exercise, temporarily register the RGB arguments
-with `led_task` instead of `background_led_task`, preserving priority 2.
-Rebuild/download that change. All three tasks now delay:
+After the startup hold, RGB is the priority-0 delayed task. It must run when
+its deadline expires, even while the priority-1 polling tasks never yield.
+Its next nonzero delay lets a lower-priority ready task continue.
+
+### C. Observe idle when every application task delays
+
+For this focused manual exercise, temporarily register both single-color LED
+arguments with `delayed_led_task` too. Rebuild/download that change.
+All three tasks now delay:
 
 - `os_current_task->name` should become `"idle"` between wakeups.
 - The selected idle PC is in `idle_entry`, executing `WFI`.
 - A tick wakeup should request PendSV and select an application task.
 
-Restore the non-yielding RGB registration afterward if you want the default
-preemption demonstration.
+Restore the polling LED registrations afterward to return to the default
+time-slicing demonstration.
 
-### C. Equal priorities and yield
+### D. Explicit yield and strict priority
 
-In a separate manual experiment, give two simple task loops the same priority.
-They must yield or delay for their peer to run; ticks alone do not rotate them.
-A highest-priority ready task yielding without an equal ready peer must not
-give the CPU to a lower-priority ready task.
+An explicit yield can rotate between the highest-priority ready peers before
+the next tick. A highest-priority ready task yielding without an equal ready
+peer must not give the CPU to a lower-priority ready task.
+
+For the startup hold, break on the `os_yield` call in `delayed_led_task`.
+RGB should still be READY. Step through the request precheck: it must return
+without writing `PENDSVSET` because the candidate is RGB itself. PendSV should
+not be reached from these yields. After the hold, nonzero delay must still
+pend a handoff, even if all other application tasks are blocked and idle
+is the only candidate. Compare `os_time_ms() - hold_start` with `hold_ms`;
+loop iteration count is irrelevant.
+Do not use stepping time as elapsed-running time: let the target run normally
+to observe the phase and pause afterward.
 
 ## Acceptance status
 
-- [x] Default LED demonstration runs with higher-priority delayed tasks and
-  the non-yielding RGB task (user confirmation).
+- [x] Earlier higher-priority wakeup demonstration ran on the board (user confirmation).
+- [x] Earlier equal-priority polling LED tasks both ran without yield/delay,
+  while RGB continued cycling (user confirmation).
+- [x] Priority-0 RGB stayed READY during the earlier ten-second startup hold without
+  redundant PendSV requests; then blocking hands off to the priority-1 LEDs
+  (user confirmed the PendSV breakpoint behavior).
 - [ ] Delay/wakeup preserves task registers, local data, and PSP.
 - [ ] Startup selects the highest ready priority.
 - [ ] Idle runs when all application tasks are delayed.
-- [ ] Equal-priority behavior matches the no-time-slicing contract.
+- [ ] Tick-based slicing skips blocked peers and does not give turns to lower priorities.
 - [ ] SysTick never directly selects or restores a different task.
 
 Do not treat this implementation as a production RTOS. Further event
