@@ -75,21 +75,36 @@ PendSV_Handler
         /*
         Step 1. [Software] Software saves outgoing R4-R11 and records the resulting
         stack pointer in the outgoing TCB.
+
+        Memory after the final STR below:
+
+        Memory address A             Memory address B             Memory address C
+        +----------------------+     +-----------------------+    +------------------+
+        | os_current_task      |     | Current task's TCB    |    | Saved task frame |
+        | value = B -----------+---->| saved_sp = C ---------+--->| R4               |
+        +----------------------+     | other fields...       |    | R5 ... R11       |
+                                     +-----------------------+    | Hardware frame   |
+                                                                  +------------------+
+
+        LDR R1, =os_current_task     R1 = A       Address of pointer variable
+        LDR R1, [R1]                 R1 = B       Read the current TCB address
+        MRS R0, PSP                  R0 = PSP     Read the live stack pointer
+        STMDB R0!, {R4-R11}          R0 = C       Save registers; subtract 32 bytes
+        STR R0, [R1]                 memory[B]=C  Replace the old TCB.saved_sp
+
+        R1 stays B. The last STR writes pointer C into the field at B,
+        not into the stack at C. The old saved_sp is not loaded here.
         */
-        ; First load the address of the global, then the current task's TCB.
-        LDR     R1, =os_current_task
-        LDR     R1, [R1]
-        ; Read PSP into R0. STMDB writes below that address and subtracts 32
-        ; from R0, not PSP itself. Handler instructions still use MSP as SP.
-        MRS     R0, PSP
-        STMDB   R0!, {R4-R11}
-        ; OsTaskControlBlock.saved_sp is first; stack metadata follows it.
-        STR     R0, [R1]
+        LDR     R1, =os_current_task ; R1 = address of the global pointer variable
+        LDR     R1, [R1]             ; R1 = current task's TCB address
+        MRS     R0, PSP              ; save current PSP value into R0
+        STMDB   R0!, {R4-R11}        ; save R4-R11 on the current task's stack
+        STR     R0, [R1]             ; update the current task's saved stack pointer in its TCB
 
         /*
         Step 2. [Software] Select the highest-priority ready task.
         os_select_next rotates the selected task behind its peers, updates os_current_task,
-        and returns the incoming saved_sp in R0.
+        and returns the incoming saved_sp in R0 with the return value of the os_select_next function.
         */
         ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN
         ; across BL; the extra R3 word keeps the C call's MSP 8-byte aligned.
