@@ -136,6 +136,7 @@ bool os_create_task(OsTaskEntry entry, const char *name,
 void os_start(void);
 void os_yield(void);
 void os_delay_ms(uint32_t milliseconds);
+void os_busy_wait_ms(uint32_t milliseconds);
 uint32_t os_time_ms(void);
 ```
 
@@ -175,6 +176,39 @@ invalidate wall-clock expectations; missed SysTicks can coalesce.
 
 This is a relative delay, not an absolute periodic-release function.
 Application execution and scheduling latency can extend a repeating period.
+
+### Busy-wait delay (`milestone2-1`)
+
+`os_busy_wait_ms(milliseconds)` polls elapsed ticks without calling yield,
+blocking the task, changing interrupt masks, or requesting PendSV. Its caller
+stays READY. Use it only from a running task after `os_start`, with SysTick
+able to execute; calling it before startup or with the tick masked can hang.
+As with `os_delay_ms`, nonzero durations must be less than `0x80000000` ms.
+Zero returns immediately without yielding.
+
+| Call | State while waiting | CPU behavior |
+| --- | --- | --- |
+| `os_delay_ms(500U)` | BLOCKED | Other ready tasks, or idle, can run |
+| `os_busy_wait_ms(500U)` | READY | Polls whenever scheduled; uses CPU instead of sleeping |
+
+A busy-wait does not lock the CPU: higher-priority tasks can preempt it,
+and equal-priority peers still time-slice. A highest-priority busy-waiter
+prevents lower-priority tasks from running until it finishes or blocks.
+Elapsed ticks include time spent preempted; this is not 500 ms of CPU work.
+Resolution is one tick, so it is not a precise minimum wall-clock delay.
+Unsigned elapsed-time subtraction handles tick rollover.
+
+To compare the two behaviors, temporarily use either call in an application
+LED loop before toggling. In the debugger, observe that only the blocking
+delay sets BLOCKED; the busy-wait stays READY while ticks and peer slicing
+continue. The existing LED experiment is left unchanged.
+
+Validation: the IAR Debug build passed with zero errors and warnings.
+Focused host checks of the actual function with scripted ticks passed zero
+delay, repeated ticks, rollover, and time spent preempted. Emitted IAR object
+instructions show tick polling without scheduler calls or interrupt-mask
+changes. The temporary checks were removed; physical observation remains
+user-owned.
 
 ## 4. Who does what
 
@@ -353,8 +387,8 @@ and raises the RGB task to priority 0 for a startup yield experiment:
 | Task | Priority | Behavior |
 | --- | --- | --- |
 | `rgb` | 0 (highest) | Remain READY and yield for a one-time 3,000 ms hold; afterward delay 1,000 ms between channel changes |
-| `led3` | 1 | Busy-poll time and toggle shield LED3 on PI1/D13 every 800 ms; no yield or delay |
-| `led2` | 1 | Busy-poll time and toggle shield LED2 on PB14/D12 every 300 ms; no yield or delay |
+| `led3` | 1 | Busy-poll time and toggle shield LED3 on PI1/D13 every 500 ms; no yield or delay |
+| `led2` | 1 | Busy-poll time and toggle shield LED2 on PB14/D12 every 1,000 ms; no yield or delay |
 | `idle` | `UINT32_MAX` (lowest) | Wait for interrupts when no application task is ready |
 
 The two single-color tasks share the `led_task` entry:
@@ -414,6 +448,63 @@ the default demonstration. Lowering RGB's priority would intentionally let
 those ready higher-priority peers starve it; time slicing is not global
 round-robin across priorities.
 
+### LED-state flags and IAR waveforms (`milestone2-1`)
+
+The [board callbacks](../src/board.c) maintain three file-local
+`volatile uint32_t` flags for debugger observation. All contain 0 or 1 and
+start at 0. LED3/LED2 flags mirror their active-high output states; the RGB
+flag toggles on each channel update to indicate activity.
+They do not control the LEDs or participate in scheduler policy.
+
+| Flag | Meaning | Timeline source |
+| --- | --- | --- |
+| `debug_led3_on` | LED3 on/off, D13/PI1 | Data Log breakpoint on writes |
+| `debug_led2_on` | LED2 on/off, D12/PB14 | Data Log breakpoint on writes |
+| `debug_rgb_on` | RGB channel-update activity, not physical on/off or color | Optional Data Log breakpoint on writes |
+
+Use LED3/LED2 for the simple two-waveform exercise below. The RGB activity
+flag can be viewed in Live Watch or substituted for either Data Log signal.
+The RGB LEDs still cycle normally, without event emission.
+There is no application ITM code, Event Log setup, or trace-drop counter.
+These are output/activity signals, not waveforms of which task owns the CPU.
+
+IAR supports up to four Data Log signals; this exercise uses only two.
+Use **Data Log** breakpoints, not ordinary data breakpoints that halt execution.
+IAR configures the hardware capture; firmware only updates memory flags.
+
+User-owned setup in IAR:
+
+1. Build `Debug`, then start the ST-LINK debug session yourself. Configure
+   capture before continuing from `main` so the initial zero values are logged.
+2. Open **SWO Configuration** from the **ST-LINK** debugger menu. Use the actual
+   CPU clock: **16 MHz** for the unchanged reset-clock setup, and automatic
+   SWO clock selection (or a supported rate such as 2 MHz). The board/probe
+   must provide the SWO connection. Data Log waveforms still require this
+   debugger-side capture setup, but no ITM programming is needed.
+3. In the **Breakpoints** window, add a **Data Log** breakpoint for each flag,
+   with location `debug_led3_on` or `debug_led2_on` and access **Write**.
+   This records a flag's value when the CPU writes it, without stopping the task.
+4. Open **ST-LINK > Timeline**. Use **Select Graphs** to show the two
+   **Data Log** signals. Enable their graphs,
+   select **Levels** style, and set a viewing range of 0 through 1.
+5. Optionally add the LED flags and `debug_rgb_on` to **Live Watch** for numeric values. If a
+   file-local name does not resolve, locate it through the board file's
+   **Statics** or **Symbols** view and add that symbol.
+6. Run without stopping breakpoints and compare the two traces with LED3/LED2.
+   The unchanged priority-0 startup hold keeps LED2/LED3 off for about three
+   seconds. Once they run, LED3 changes state every 500 ms and LED2 every
+   1,000 ms, giving full waveform periods of about 1 and 2 seconds.
+
+See the installed **C-SPY Debugging Guide**, pages 256-257 and 276-279,
+for Data Log setup and Timeline controls. If graphs are empty, check SWO
+routing, the clock configuration, and Data Log capture settings before
+changing the scheduler. Red overflow indications mean the waveform is incomplete.
+
+Flag updates follow the GPIO writes in separate instructions; the waveform
+is not an electrical logic-analyzer capture or a timing proof.
+Interrupts and debugger traffic can add latency. No download or physical
+capture is performed automatically.
+
 ## 6. Build and verification limits
 
 Open [SY-RTOS.eww](../iar/SY-RTOS.eww) and build `Debug`. The IAR installation
@@ -453,6 +544,14 @@ validation; no test suite was added. The final IAR build's emitted instructions
 were checked separately for startup masking and SVC's unmask-after-PSP order. These checks
 do not execute the ARM exception-return sequence or establish physical timing;
 the board exercises below remain user-owned.
+
+For the simplified `milestone2-1` LED monitoring, the IAR Debug build completed
+with zero errors and warnings. Emitted instructions were checked for the two
+LED-state stores and the RGB activity toggle. Linker symbols confirmed all
+three flags are retained, with no ITM trace helper or drop counter.
+No new host checks were run for the flag-only instrumentation.
+Build and instruction checks do not validate SWO transport or physical waveform
+capture; the two-signal IAR exercise above remains user-owned.
 
 ## 7. User-owned acceptance exercises
 
