@@ -4,6 +4,10 @@
 #define SHIELD_RGB_PINS_A ((1U << 15) | (1U << 8))
 #define SHIELD_RGB_PIN_B  (1U << 15)
 
+static volatile uint32_t debug_led3_on;
+static volatile uint32_t debug_led2_on;
+static volatile uint32_t debug_rgb_on;
+
 void board_init(void)
 {
     SCB_DisableICache();
@@ -39,18 +43,25 @@ void board_init(void)
     GPIOI->OTYPER &= ~(1U << 1);
     GPIOI->OSPEEDR &= ~(3U << 2);
     GPIOI->PUPDR &= ~(3U << 2);
+
+    debug_led3_on = 0U;
+    debug_led2_on = 0U;
+    debug_rgb_on = 0U;
 }
 
 void board_shield_led3_toggle(void)
 {
     GPIOI->ODR ^= 1U << 1;
+    debug_led3_on = (GPIOI->ODR >> 1) & 1U;
 }
 
 void board_shield_led2_toggle(void)
 {
     const uint32_t pin = 1U << 14;
+    const uint32_t on = (GPIOB->ODR & pin) == 0U ? 1U : 0U;
     /* RGB shares GPIOB; do not write back a stale value for its PB15 pin. */
-    GPIOB->BSRR = (GPIOB->ODR & pin) != 0U ? (pin << 16) : pin;
+    GPIOB->BSRR = on != 0U ? pin : (pin << 16);
+    debug_led2_on = on;
 }
 
 void board_shield_rgb_cycle(void)
@@ -70,4 +81,6 @@ void board_shield_rgb_cycle(void)
     if (++channel == 3U) {
         channel = 0U;
     }
+
+    debug_rgb_on = !debug_rgb_on;
 }

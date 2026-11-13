@@ -9,8 +9,8 @@ typedef struct {
     void (*update_led)(void);
 } LedTaskArguments;
 
-static LedTaskArguments led3_arguments = {800U, board_shield_led3_toggle};
-static LedTaskArguments led2_arguments = {300U, board_shield_led2_toggle};
+static LedTaskArguments led3_arguments = {500U, board_shield_led3_toggle};
+static LedTaskArguments led2_arguments = {1000U, board_shield_led2_toggle};
 static LedTaskArguments rgb_arguments = {1000U, board_shield_rgb_cycle};
 
 static void led_task(void *argument)
