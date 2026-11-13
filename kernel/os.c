@@ -214,6 +214,13 @@ void os_delay_ms(uint32_t milliseconds)
     __set_PRIMASK(primask);
 }
 
+void os_busy_wait_ms(uint32_t milliseconds)
+{
+    const uint32_t start = os_time_ms();
+    while ((uint32_t)(os_time_ms() - start) < milliseconds) {
+    }
+}
+
 void SysTick_Handler(void)
 {
     const uint32_t now = ++os_ticks_ms;

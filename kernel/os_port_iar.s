@@ -86,19 +86,19 @@ PendSV_Handler
                                      +-----------------------+    | Hardware frame   |
                                                                   +------------------+
 
-        LDR R1, =os_current_task     R1 = A       Address of pointer variable
-        LDR R1, [R1]                 R1 = B       Read the current TCB address
         MRS R0, PSP                  R0 = PSP     Read the live stack pointer
         STMDB R0!, {R4-R11}          R0 = C       Save registers; subtract 32 bytes
+        LDR R1, =os_current_task     R1 = A       Address of pointer variable
+        LDR R1, [R1]                 R1 = B       Read the current TCB address
         STR R0, [R1]                 memory[B]=C  Replace the old TCB.saved_sp
 
         R1 stays B. The last STR writes pointer C into the field at B,
         not into the stack at C. The old saved_sp is not loaded here.
         */
-        LDR     R1, =os_current_task ; R1 = address of the global pointer variable
-        LDR     R1, [R1]             ; R1 = current task's TCB address
         MRS     R0, PSP              ; save current PSP value into R0
         STMDB   R0!, {R4-R11}        ; save R4-R11 on the current task's stack
+        LDR     R1, =os_current_task ; R1 = address of the global pointer variable
+        LDR     R1, [R1]             ; R1 = current task's TCB address
         STR     R0, [R1]             ; update the current task's saved stack pointer in its TCB
 
         /*
