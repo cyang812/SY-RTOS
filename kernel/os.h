@@ -35,6 +35,8 @@ void os_start(void);
 void os_yield(void);
 /* Zero yields; nonzero delays must be less than 0x80000000 milliseconds. */
 void os_delay_ms(uint32_t milliseconds);
+/* Task-only elapsed-tick polling; SysTick must run. Same duration bound as delay. */
+void os_busy_wait_ms(uint32_t milliseconds);
 uint32_t os_time_ms(void);
 
 /* Caller-owned, initialized once before use; maximum 1 makes a binary semaphore.
