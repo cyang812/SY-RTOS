@@ -7,3 +7,6 @@ iar/*.ewd.bak
 __pycache__/
 .venv/
 .vscode/
+*.pdb
+spec/
+tests/

@@ -10,7 +10,7 @@ This is a learning project, not a production-ready RTOS.
 | --- | --- | --- |
 | [1: Cooperative task switching](docs/milestone-1.md) | Complete | Static tasks, independent stacks, explicit yield, and time-only SysTick |
 | [2: Fixed-priority preemption](docs/milestone-2.md) | Complete | Priorities, equal-priority time slicing, delay/wakeup, and idle |
-| [3: Core synchronization](docs/milestone-3.md) | Target approved; not implemented | Semaphores, mutexes, priority inheritance, event flags, and ISR signaling |
+| [3: Core synchronization](docs/milestone-3.md) | 3A implemented; board verification pending | Semaphores next to verify; mutexes, priority inheritance, event flags, and ISR signaling remain planned |
 
 Implementation details, build instructions, and debugger exercises belong in
 the milestone documents.
