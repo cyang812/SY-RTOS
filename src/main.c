@@ -33,7 +33,6 @@ static void consumer_task(void *argument)
         if (result == OS_SUCCESS) {
             ++arguments->acquired;
             arguments->update_led();
-            os_delay_ms(1000U);
         } else if (result == OS_TIMEOUT) {
             ++arguments->timed_out;
         } else {
@@ -48,7 +47,7 @@ static void producer_task(void *argument)
     for (;;) {
         os_delay_ms(1000U);
         board_shield_rgb_cycle();
-        for (uint32_t token = 0U; token < 1U; ++token) {
+        for (uint32_t token = 0U; token < 2U; ++token) {
             const OsResult result = os_semaphore_give(&signals);
             if (result != OS_SUCCESS) {
                 demo_fail(result);
