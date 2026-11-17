@@ -28,6 +28,8 @@ typedef struct {
 #define OS_SEMAPHORE_INITIALIZER(initial, maximum) { (initial), (maximum), NULL }
 
 void os_init(void);
+uint32_t os_time_ms(void);
+
 /* Smaller numbers run first; UINT32_MAX is reserved for the internal idle task. */
 bool os_create_task(OsTaskEntry entry, const char *name, void *argument, uint32_t priority);
 void os_start(void);
@@ -37,7 +39,6 @@ void os_yield(void);
 void os_delay_ms(uint32_t milliseconds);
 /* Task-only elapsed-tick polling; SysTick must run. Same duration bound as delay. */
 void os_busy_wait_ms(uint32_t milliseconds);
-uint32_t os_time_ms(void);
 
 /* Caller-owned, initialized once before use; maximum 1 makes a binary semaphore.
  * Keep the object alive and do not copy, reinitialize, or modify it while in use.

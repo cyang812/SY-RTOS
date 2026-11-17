@@ -80,6 +80,7 @@ static void request_context_switch(void)
     __disable_irq();
     OsTaskControlBlock * const current = os_current_task;
     if (find_next_ready_task() != current) {
+        // Set the PendSV bit to request a context switch.
         SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
         __DSB();
         __ISB();
@@ -101,7 +102,12 @@ static bool semaphore_valid(const OsSemaphore *semaphore)
            semaphore->count <= semaphore->max_count;
 }
 
-/* Wait-list order is independent of the scheduler's rotating ready order. */
+/*
+ * Add a task onto the semaphore's wait list in priority order.
+ * Wait-list order is independent of the scheduler's rotating ready order(os_task_order).
+ * @param semaphore The semaphore to wait on.
+ * @param task The task to enqueue.
+ */
 static void enqueue_waiter(OsSemaphore *semaphore, OsTaskControlBlock *task)
 {
     OsTaskControlBlock **link = &semaphore->waiters;
@@ -112,7 +118,17 @@ static void enqueue_waiter(OsSemaphore *semaphore, OsTaskControlBlock *task)
     *link = task;
 }
 
-/* Both give and timeout use this under PRIMASK, completing a wait exactly once. */
+/**
+ * Complete a task's wait on a semaphore.
+ * This function removes the task from the semaphore's wait list and updates its state.
+ * Must be called with interrupts masked to ensure atomicity.
+ * Two scenarios can trigger this, it will set the task's state to ready in both cases.
+ *  but the return value (result) will indicate the reason for unblocking.
+ *  giving the semaphore -> the task is unblocked because the semaphore was given.
+ *  timeout occurring -> the task is unblocked because its wait timed out.
+ * @param task The task whose wait is to be completed.
+ * @param result The result to set for the task's wait operation.
+ */
 static void complete_semaphore_wait(OsTaskControlBlock *task, OsResult result)
 {
     OsTaskControlBlock **link = &task->wait_semaphore->waiters;
@@ -301,6 +317,10 @@ uint32_t os_time_ms(void)
 
 OsResult os_semaphore_init(OsSemaphore *semaphore, uint32_t initial, uint32_t maximum)
 {
+    /*
+     * get_IPSR() != 0U indicates an exception context, handle mode.
+     * This function must be called from thread context only.
+     */
     if (__get_IPSR() != 0U || semaphore == NULL || maximum == 0U || initial > maximum) {
         return OS_INVALID;
     }
@@ -317,20 +337,28 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
         return OS_INVALID;
     }
 
-    const uint32_t primask = __get_PRIMASK();
-    __disable_irq();
+    // Enter critical section to safely manipulate semaphore and task state.
+    const uint32_t primask = __get_PRIMASK(); // Save current interrupt state.
+    __disable_irq(); // set PRIMASK to 1 to disable interrupts to enter critical section.
+
+    // At this point, interrupts are disabled and we can safely manipulate the semaphore and task state.
     OsTaskControlBlock * const task = os_current_task;
     OsResult result;
+
+    // Validate the current task context before attempting to take the semaphore.
     if (task == NULL || task == &os_idle_task || task->state != OS_TASK_READY) {
         result = OS_INVALID;
     } else if (semaphore->count != 0U) {
+        // Semaphore is available, decrement the count and proceed.
         --semaphore->count;
         result = OS_SUCCESS;
     } else if (timeout_ms == 0U) {
         result = OS_TIMEOUT;
     } else if (primask != 0U || __get_BASEPRI() != 0U || __get_FAULTMASK() != 0U) {
+        // Ensure that PRIMASK, BASEPRI, and FAULTMASK are clear before blocking.
         result = OS_INVALID;
     } else {
+        // Prepare the task to block on the semaphore and set up its wait parameters.
         task->wait_reason = OS_WAIT_SEMAPHORE;
         task->wait_finite = timeout_ms != OS_WAIT_FOREVER;
         task->wake_tick = os_ticks_ms + timeout_ms;
@@ -338,12 +366,14 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
         task->wait_result = OS_TIMEOUT;
         enqueue_waiter(semaphore, task);
         task->state = OS_TASK_BLOCKED;
-        request_context_switch();
-        __set_PRIMASK(primask);
-        __ISB();
-        /* PendSV suspends this call; only its original task reads the result. */
+        request_context_switch(); // PendSV pending but masked
+        __set_PRIMASK(primask);   // Restore previous interrupt state, PendSV can now execute.
+        __ISB();                  // Synchronize the instruction stream after changing PRIMASK.
+
+        // PendSV postpones the return from this function until the task is resumed.
         return task->wait_result;
     }
+
     __set_PRIMASK(primask);
     return result;
 }
@@ -361,6 +391,7 @@ OsResult os_semaphore_give(OsSemaphore *semaphore)
     if (task == NULL || task == &os_idle_task || task->state != OS_TASK_READY) {
         result = OS_INVALID;
     } else if (semaphore->waiters != NULL) {
+        // There are tasks waiting on the semaphore, complete the wait for the first waiter.
         complete_semaphore_wait(semaphore->waiters, OS_SUCCESS);
         request_context_switch();
     } else if (semaphore->count == semaphore->max_count) {
