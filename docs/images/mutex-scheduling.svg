@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="840" viewBox="0 0 1400 840" preserveAspectRatio="xMinYMin meet" style="max-width:1400px;width:100%;height:auto" role="img" aria-labelledby="title description">
+  <title id="title">Priority inheritance: two rounds and one close-up</title>
+  <desc id="description">The upper linear timeline covers 0-5000 ms, including both 2000 ms idle intervals. From 500-2500 and 3000-5000, High and Medium wait for start semaphores while Low is delayed. The lower timeline expands 0-500 ms: High blocks at 100, Low inherits priority 0, Medium becomes READY at 150, and Low unlocks at 200. High runs briefly, then Medium runs while Low stays READY. At 500 Medium blocks and Low finally starts its delay. Timings are predictions with brief execution and interrupt overhead omitted.</desc>
+  <defs>
+    <pattern id="ready" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#fff3de"/>
+      <rect width="2" height="8" fill="#c38a32"/>
+    </pattern>
+  </defs>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#17263d">
+    <rect width="1400" height="840" fill="white"/>
+    <text x="700" y="35" text-anchor="middle" font-size="30" font-weight="700">Priority inheritance: two rounds</text>
+    <text x="700" y="64" text-anchor="middle" font-size="17">t = 0: Low owns the mutex and signals starts. Predicted times; brief task/interrupt overhead omitted.</text>
+
+    <g id="overview">
+      <rect x="20" y="84" width="1360" height="260" rx="8" fill="#f8fafc" stroke="#bac6d5"/>
+      <text x="40" y="113" font-size="22" font-weight="700">Overview: two full rounds (0-5000 ms, linear scale)</text>
+      <g font-size="20" font-weight="600">
+        <text x="40" y="161">CPU</text>
+        <text x="40" y="219">Low state</text>
+      </g>
+      <g id="overview-cpu">
+        <rect x="200" y="136" width="44" height="38" fill="#1976d2"/>
+        <rect x="244" y="136" width="66" height="38" fill="#eea02b"/>
+        <rect x="310" y="136" width="440" height="38" fill="#e6eaf0"/>
+        <rect x="750" y="136" width="44" height="38" fill="#1976d2"/>
+        <rect x="794" y="136" width="66" height="38" fill="#eea02b"/>
+        <rect x="860" y="136" width="440" height="38" fill="#e6eaf0"/>
+      </g>
+      <g text-anchor="middle">
+        <text x="222" y="161" font-size="15" fill="white">Low</text>
+        <text x="277" y="161" font-size="15">Med</text>
+        <text x="530" y="161" font-size="18">Idle: all three blocked</text>
+        <text x="772" y="161" font-size="15" fill="white">Low</text>
+        <text x="827" y="161" font-size="15">Med</text>
+        <text x="1080" y="161" font-size="18">Idle: all three blocked</text>
+      </g>
+      <g id="overview-low">
+        <rect x="200" y="194" width="44" height="38" fill="#1976d2"/>
+        <rect x="244" y="194" width="66" height="38" fill="url(#ready)"/>
+        <rect x="310" y="194" width="440" height="38" fill="#e6eaf0"/>
+        <rect x="750" y="194" width="44" height="38" fill="#1976d2"/>
+        <rect x="794" y="194" width="66" height="38" fill="url(#ready)"/>
+        <rect x="860" y="194" width="440" height="38" fill="#e6eaf0"/>
+      </g>
+      <g text-anchor="middle">
+        <text x="222" y="219" font-size="13" fill="white">RUN</text>
+        <rect x="248" y="202" width="58" height="22" fill="#fff3de"/>
+        <text x="277" y="218" font-size="13">READY</text>
+        <text x="530" y="219" font-size="18">BLOCKED: delay 2000 ms (500-2500)</text>
+        <text x="772" y="219" font-size="13" fill="white">RUN</text>
+        <rect x="798" y="202" width="58" height="22" fill="#fff3de"/>
+        <text x="827" y="218" font-size="13">READY</text>
+        <text x="1080" y="219" font-size="18">BLOCKED: delay 2000 ms (3000-5000)</text>
+      </g>
+      <path d="M200 249H1300 M200 242V256 M244 242V256 M310 242V256 M750 242V256 M794 242V256 M860 242V256 M1300 242V256" stroke="#64748b"/>
+      <g id="overview-ticks" text-anchor="middle" font-size="16">
+        <text x="200" y="275">0</text><text x="244" y="295">200</text><text x="310" y="275">500</text>
+        <text x="750" y="275">2500</text><text x="794" y="295">2700</text>
+        <text x="860" y="275">3000</text><text x="1300" y="275">5000 ms</text>
+      </g>
+      <text x="700" y="324" text-anchor="middle" font-size="18">During Idle: High and Medium wait for start semaphores; Low is in its 2000 ms delay.</text>
+    </g>
+
+    <g id="detail">
+      <rect x="20" y="365" width="1360" height="405" rx="8" fill="#f7faff" stroke="#bac6d5"/>
+      <text x="40" y="397" font-size="22" font-weight="700">Detail: round 1 (0-500 ms); round 2 repeats this pattern</text>
+      <text x="1340" y="397" text-anchor="end" font-size="16">Smaller priority number wins</text>
+      <g stroke="#cbd5e1" stroke-dasharray="3 5">
+        <path d="M200 437V694 M420 437V694 M530 437V694 M640 437V694 M1300 437V694"/>
+      </g>
+      <g font-size="20" font-weight="600">
+        <text x="40" y="471">CPU</text><text x="40" y="536">High (base 0)</text>
+        <text x="40" y="601">Medium (base 1)</text><text x="40" y="666">Low (base 2)</text>
+      </g>
+      <g id="detail-cpu">
+        <rect x="200" y="445" width="220" height="40" fill="#1976d2"/>
+        <rect x="420" y="445" width="220" height="40" fill="#135ca7"/>
+        <rect x="640" y="445" width="660" height="40" fill="#eea02b"/>
+      </g>
+      <g text-anchor="middle" font-size="18">
+        <text x="310" y="471" fill="white">Low: priority 2</text>
+        <text x="530" y="471" fill="white">Low: inherited 0</text>
+        <text x="970" y="471">Medium: priority 1</text>
+      </g>
+      <g fill="#7023ac" font-size="16">
+        <text x="210" y="428">Start signals</text>
+        <text x="420" y="428" text-anchor="middle">High blocks</text>
+        <text x="650" y="428">Low unlocks; High runs briefly</text>
+      </g>
+      <g id="detail-high">
+        <rect x="200" y="510" width="220" height="40" fill="#e6eaf0"/>
+        <rect x="420" y="510" width="220" height="40" fill="#e6eaf0" stroke="#7b28bc"/>
+        <rect x="640" y="510" width="660" height="40" fill="#e6eaf0"/>
+      </g>
+      <g text-anchor="middle" font-size="18">
+        <text x="310" y="536">delay</text><text x="530" y="536">mutex</text>
+        <text x="970" y="536">next start semaphore</text>
+      </g>
+      <g id="detail-medium">
+        <rect x="200" y="575" width="330" height="40" fill="#e6eaf0"/>
+        <rect x="530" y="575" width="110" height="40" fill="url(#ready)"/>
+        <rect x="640" y="575" width="660" height="40" fill="#eea02b"/>
+      </g>
+      <g text-anchor="middle" font-size="18">
+        <text x="365" y="601">delay</text>
+        <rect x="546" y="583" width="78" height="25" fill="#fff3de"/>
+        <text x="585" y="601">READY</text><text x="970" y="601">RUN: 300 ms busy-wait</text>
+      </g>
+      <g id="detail-low">
+        <rect x="200" y="640" width="440" height="40" fill="#1976d2"/>
+        <rect x="640" y="640" width="660" height="40" fill="url(#ready)"/>
+      </g>
+      <g text-anchor="middle" font-size="18">
+        <text x="420" y="666" fill="white">RUN: owns mutex</text>
+        <rect x="830" y="648" width="280" height="25" fill="#fff3de"/>
+        <text x="970" y="666">READY: not delayed yet</text>
+      </g>
+      <path d="M200 437V489 M420 437V489 M640 437V489 M200 502V554 M420 502V554 M640 502V554" stroke="#7b28bc" stroke-width="4"/>
+      <path d="M1300 445V485 M1300 640V680" stroke="#1976d2" stroke-width="4"/>
+      <g id="detail-ticks" text-anchor="middle" font-size="17">
+        <text x="200" y="716">0</text><text x="420" y="716">100</text>
+        <text x="530" y="716">150</text><text x="640" y="716">200</text><text x="1300" y="716">500 ms</text>
+      </g>
+      <text x="700" y="750" text-anchor="middle" font-size="18">At 500: Medium waits for start; Low finally calls delay(2000). Its next round starts at 2500.</text>
+    </g>
+
+    <g font-size="17">
+      <rect x="200" y="795" width="22" height="18" fill="#1976d2"/>
+      <text x="232" y="810">running</text>
+      <rect x="350" y="795" width="22" height="18" fill="url(#ready)"/>
+      <text x="382" y="810">ready, not on CPU</text>
+      <rect x="640" y="795" width="22" height="18" fill="#e6eaf0"/>
+      <text x="672" y="810">blocked (wait reason)</text>
+      <path d="M1080 791V816" stroke="#7b28bc" stroke-width="4"/>
+      <text x="1095" y="810">brief High run</text>
+    </g>
+  </g>
+</svg>

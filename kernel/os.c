@@ -16,7 +16,8 @@ typedef enum {
 typedef enum {
     OS_WAIT_NONE,
     OS_WAIT_DELAY,
-    OS_WAIT_SEMAPHORE
+    OS_WAIT_SEMAPHORE,
+    OS_WAIT_MUTEX
 } OsWaitReason;
 
 typedef struct OsTaskControlBlock {
@@ -26,11 +27,13 @@ typedef struct OsTaskControlBlock {
     uint32_t stack_size;
     const char *name;
     uint32_t priority;
+    uint32_t effective_priority;
     volatile uint32_t wake_tick;
     volatile OsTaskState state;
     OsWaitReason wait_reason;
     bool wait_finite;
     OsSemaphore *wait_semaphore;
+    OsMutex *wait_mutex;
     struct OsTaskControlBlock *wait_next;
     volatile OsResult wait_result;
 } OsTaskControlBlock;
@@ -67,7 +70,8 @@ static OsTaskControlBlock *find_next_ready_task(void)
 
     for (uint32_t id = 0U; id < os_task_count; ++id) {
         OsTaskControlBlock * const task = os_task_order[id];
-        if (task->state == OS_TASK_READY && task->priority < next->priority) {
+        if (task->state == OS_TASK_READY &&
+            task->effective_priority < next->effective_priority) {
             next = task;
         }
     }
@@ -102,20 +106,79 @@ static bool semaphore_valid(const OsSemaphore *semaphore)
            semaphore->count <= semaphore->max_count;
 }
 
-/*
- * Add a task onto the semaphore's wait list in priority order.
- * Wait-list order is independent of the scheduler's rotating ready order(os_task_order).
- * @param semaphore The semaphore to wait on.
- * @param task The task to enqueue.
- */
-static void enqueue_waiter(OsSemaphore *semaphore, OsTaskControlBlock *task)
+static bool mutex_valid(const OsMutex *mutex)
 {
-    OsTaskControlBlock **link = &semaphore->waiters;
-    while (*link != NULL && (*link)->priority <= task->priority) {
+    return mutex != NULL &&
+           (mutex->type == OS_MUTEX_NORMAL || mutex->type == OS_MUTEX_RECURSIVE) &&
+           ((mutex->owner == NULL && mutex->depth == 0U && mutex->waiters == NULL) ||
+            (mutex->owner != NULL && mutex->depth != 0U &&
+             (mutex->type == OS_MUTEX_RECURSIVE || mutex->depth == 1U)));
+}
+
+/* Keep enqueue order stable even when donation changes a waiter's priority. */
+static void enqueue_waiter(OsTaskControlBlock **link, OsTaskControlBlock *task)
+{
+    while (*link != NULL) {
         link = &(*link)->wait_next;
     }
     task->wait_next = *link;
     *link = task;
+}
+
+static OsTaskControlBlock *highest_priority_waiter(OsTaskControlBlock *head)
+{
+    OsTaskControlBlock *next = head;
+    for (OsTaskControlBlock *task = head; task != NULL; task = task->wait_next) {
+        if (task->effective_priority < next->effective_priority) {
+            next = task;
+        }
+    }
+    return next;
+}
+
+static void unlink_waiter(OsTaskControlBlock **link, OsTaskControlBlock *task)
+{
+    while (*link != task) {
+        link = &(*link)->wait_next;
+    }
+    *link = task->wait_next;
+    task->wait_next = NULL;
+}
+
+static void finish_wait(OsTaskControlBlock *task, OsResult result)
+{
+    task->wait_semaphore = NULL;
+    task->wait_mutex = NULL;
+    task->wait_reason = OS_WAIT_NONE;
+    task->wait_finite = false;
+    task->wait_result = result;
+    task->state = OS_TASK_READY;
+}
+
+/* Rebuild from assigned priorities so withdrawn donations cannot sustain each
+ * other. Each pass propagates one edge; at most task_count edges can matter.
+ * Scanning waiting tasks accounts for all owned mutexes without an object registry. */
+static void recompute_priorities(void)
+{
+    for (uint32_t id = 0U; id < os_task_count; ++id) {
+        os_tasks[id].effective_priority = os_tasks[id].priority;
+    }
+    for (uint32_t pass = 0U; pass < os_task_count; ++pass) {
+        bool changed = false;
+        for (uint32_t id = 0U; id < os_task_count; ++id) {
+            OsTaskControlBlock * const task = &os_tasks[id];
+            if (task->state == OS_TASK_BLOCKED && task->wait_reason == OS_WAIT_MUTEX) {
+                OsTaskControlBlock * const owner = task->wait_mutex->owner;
+                if (task->effective_priority < owner->effective_priority) {
+                    owner->effective_priority = task->effective_priority;
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            break;
+        }
+    }
 }
 
 /**
@@ -131,17 +194,8 @@ static void enqueue_waiter(OsSemaphore *semaphore, OsTaskControlBlock *task)
  */
 static void complete_semaphore_wait(OsTaskControlBlock *task, OsResult result)
 {
-    OsTaskControlBlock **link = &task->wait_semaphore->waiters;
-    while (*link != task) {
-        link = &(*link)->wait_next;
-    }
-    *link = task->wait_next;
-    task->wait_next = NULL;
-    task->wait_semaphore = NULL;
-    task->wait_reason = OS_WAIT_NONE;
-    task->wait_finite = false;
-    task->wait_result = result;
-    task->state = OS_TASK_READY;
+    unlink_waiter(&task->wait_semaphore->waiters, task);
+    finish_wait(task, result);
 }
 
 /**
@@ -183,11 +237,13 @@ static void initialize_task(OsTaskControlBlock *task, uint32_t *stack,
     task->stack_size = OS_TASK_STACK_WORDS;
     task->name = name;
     task->priority = priority;
+    task->effective_priority = priority;
     task->wake_tick = 0U;
     task->state = OS_TASK_READY;
     task->wait_reason = OS_WAIT_NONE;
     task->wait_finite = false;
     task->wait_semaphore = NULL;
+    task->wait_mutex = NULL;
     task->wait_next = NULL;
     task->wait_result = OS_SUCCESS;
 
@@ -292,6 +348,7 @@ void SysTick_Handler(void)
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
     const uint32_t now = ++os_ticks_ms;
+    bool priorities_changed = false;
 
     for (uint32_t id = 0U; id < os_task_count; ++id) {
         OsTaskControlBlock * const task = &os_tasks[id];
@@ -300,11 +357,18 @@ void SysTick_Handler(void)
             (uint32_t)(now - task->wake_tick) < 0x80000000U) {
             if (task->wait_reason == OS_WAIT_SEMAPHORE) {
                 complete_semaphore_wait(task, OS_TIMEOUT);
+            } else if (task->wait_reason == OS_WAIT_MUTEX) {
+                unlink_waiter(&task->wait_mutex->waiters, task);
+                finish_wait(task, OS_TIMEOUT);
+                priorities_changed = true;
             } else {
                 task->wait_reason = OS_WAIT_NONE;
                 task->state = OS_TASK_READY;
             }
         }
+    }
+    if (priorities_changed) {
+        recompute_priorities();
     }
     request_context_switch();
     __set_PRIMASK(primask);
@@ -364,7 +428,7 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
         task->wake_tick = os_ticks_ms + timeout_ms;
         task->wait_semaphore = semaphore;
         task->wait_result = OS_TIMEOUT;
-        enqueue_waiter(semaphore, task);
+        enqueue_waiter(&semaphore->waiters, task);
         task->state = OS_TASK_BLOCKED;
         request_context_switch(); // PendSV pending but masked
         __set_PRIMASK(primask);   // Restore previous interrupt state, PendSV can now execute.
@@ -391,13 +455,102 @@ OsResult os_semaphore_give(OsSemaphore *semaphore)
     if (task == NULL || task == &os_idle_task || task->state != OS_TASK_READY) {
         result = OS_INVALID;
     } else if (semaphore->waiters != NULL) {
-        // There are tasks waiting on the semaphore, complete the wait for the first waiter.
-        complete_semaphore_wait(semaphore->waiters, OS_SUCCESS);
+        complete_semaphore_wait(highest_priority_waiter(semaphore->waiters), OS_SUCCESS);
         request_context_switch();
     } else if (semaphore->count == semaphore->max_count) {
         result = OS_OVERFLOW;
     } else {
         ++semaphore->count;
+    }
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_mutex_init(OsMutex *mutex, OsMutexType type)
+{
+    if (__get_IPSR() != 0U || mutex == NULL ||
+        (type != OS_MUTEX_NORMAL && type != OS_MUTEX_RECURSIVE)) {
+        return OS_INVALID;
+    }
+    mutex->owner = NULL;
+    mutex->waiters = NULL;
+    mutex->depth = 0U;
+    mutex->type = type;
+    return OS_SUCCESS;
+}
+
+OsResult os_mutex_lock(OsMutex *mutex, uint32_t timeout_ms)
+{
+    // same as os_semaphore_take, ensure is not from an interrupt context and validate timeout
+    if (__get_IPSR() != 0U || !(mutex_valid(mutex)) ||
+        (timeout_ms > OS_WAIT_MAX_MS && timeout_ms != OS_WAIT_FOREVER)) {
+        return OS_INVALID;
+    }
+
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    OsTaskControlBlock * const task = os_current_task;
+    OsResult result = OS_SUCCESS;
+    if (task == NULL || task == &os_idle_task ||
+        task->state != OS_TASK_READY) {
+        result = OS_INVALID;
+    } else if (mutex->owner == NULL) {
+        mutex->owner = task;
+        mutex->depth = 1U;
+    } else if (mutex->owner == task) {
+        if (mutex->type != OS_MUTEX_RECURSIVE) {
+            result = OS_INVALID;
+        } else if (mutex->depth == UINT32_MAX) {
+            result = OS_OVERFLOW;
+        } else {
+            ++mutex->depth;
+        }
+    } else if (timeout_ms == 0U) {
+        result = OS_TIMEOUT;
+    } else if (primask != 0U || __get_BASEPRI() != 0U || __get_FAULTMASK() != 0U) {
+        result = OS_INVALID;
+    } else {
+        task->wait_reason = OS_WAIT_MUTEX;
+        task->wait_finite = timeout_ms != OS_WAIT_FOREVER;
+        task->wake_tick = os_ticks_ms + timeout_ms;
+        task->wait_mutex = mutex;
+        task->wait_result = OS_TIMEOUT;
+        enqueue_waiter(&mutex->waiters, task);
+        task->state = OS_TASK_BLOCKED;
+        recompute_priorities();
+        request_context_switch();
+        __set_PRIMASK(primask);
+        __ISB();
+        return task->wait_result;
+    }
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_mutex_unlock(OsMutex *mutex)
+{
+    if (__get_IPSR() != 0U) {
+        return OS_INVALID;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    OsTaskControlBlock * const task = os_current_task;
+    OsResult result = OS_SUCCESS;
+    if (!mutex_valid(mutex) || task == NULL || task == &os_idle_task ||
+        task->state != OS_TASK_READY || mutex->owner != task) {
+        result = OS_INVALID;
+    } else if (mutex->depth > 1U) {
+        --mutex->depth;
+    } else {
+        OsTaskControlBlock * const next = highest_priority_waiter(mutex->waiters);
+        mutex->owner = next;
+        mutex->depth = next == NULL ? 0U : 1U;
+        if (next != NULL) {
+            unlink_waiter(&mutex->waiters, next);
+            finish_wait(next, OS_SUCCESS);
+        }
+        recompute_priorities();
+        request_context_switch();
     }
     __set_PRIMASK(primask);
     return result;

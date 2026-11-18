@@ -1,15 +1,12 @@
 # Milestone 3: core RTOS synchronization
 
 **Target:** the same STM32F746G-DISCO, C/IAR toolchain, and ST-LINK/SWD.
-**Branch:** `milestone3`, based on the completed `milestone2` checkpoint
-`8bdf455`.
+**Branches:** `milestone3A` for semaphores; `milestone3B` for mutexes, based on
+the merged 3A checkpoint `cec1432`.
 
-**Status:** checkpoint 3A's contract was approved and its implementation has
-passed the IAR Debug build and focused off-board checks. The walkthrough and
-debugger exercises below are ready; physical-board verification and checkpoint
-acceptance remain pending. Checkpoints 3B and 3C are not implemented. Agree each
-checkpoint's detailed contract before coding it, then finish its walkthrough,
-debugger exercise, and verification before moving on.
+**Status:** 3B is complete and accepted by the user. 3A and 3B passed IAR Debug
+builds and focused off-board checks; physical-board results are not recorded.
+3C is not implemented and requires a separate scope agreement.
 
 ## 1. Learning goal and scope
 
@@ -113,7 +110,7 @@ ISR calls return `OS_INVALID` even when a token is available.
 
 ### 3A architecture walkthrough
 
-The TCB keeps READY/BLOCKED and adds a wait reason (`NONE`, `DELAY`, or
+The 3A TCB keeps READY/BLOCKED and adds a wait reason (`NONE`, `DELAY`, or
 `SEMAPHORE`), a finite-wait flag, the semaphore pointer, a linked-list pointer,
 and a completion result. `saved_sp` remains the first field; assembly does not
 need to know the new TCB size or field offsets.
@@ -121,13 +118,14 @@ need to know the new TCB size or field offsets.
 1. **Take:** mask interrupts, check the count, and either consume a token or
    record the wait and mark the task BLOCKED in the same critical section.
    This closes the gap between observing an empty object and joining its waiters.
-2. **Wait ordering:** each semaphore has a singly linked list sorted by numeric
-   priority. Insertion goes after existing equal-priority waiters. This ordering
-   is independent of the scheduler's rotating ready-task array.
+2. **Wait ordering:** 3A sorted its singly linked list by numeric priority,
+   inserting after equal-priority peers. In 3B, enqueue order is retained and
+   signaling scans for the highest effective priority, keeping FIFO ties even
+   after donation changes. This is independent of the rotating ready-task array.
 3. **Suspend:** request PendSV and restore PRIMASK. The call's local TCB pointer
    stays on that task's saved context; an ISB precedes reading its completion
    result on resumption. There is no polling loop in the blocking API.
-4. **Give:** under PRIMASK, remove the head waiter, record success, clear its wait
+4. **Give:** under PRIMASK, remove the selected waiter, record success, clear its wait
    metadata, and mark it READY. The existing read-only precheck requests PendSV
    when the scheduler would choose another task.
 5. **Tick:** under PRIMASK, wake delay tasks as before, expire finite semaphore
@@ -144,7 +142,7 @@ remain in place.
 
 ### 3A application experiment
 
-[main.c](../src/main.c) intentionally replaces the M2 polling/startup-hold demo
+The original 3A experiment (not the current [main.c](../src/main.c)) replaced the M2 polling/startup-hold demo
 with three tasks sharing a counting semaphore (`signals`, initially 1, maximum 2):
 
 | Task | Priority | Behavior |
@@ -237,26 +235,132 @@ cl /nologo /std:c11 /W4 /WX /Od /Itests\cmsis tests\semaphore_test.c /Fo"%TEMP%\
 
 ## 3. Checkpoint 3B: mutexes and priority inheritance
 
-- Add normal and recursive mutexes with ownership and owner-only unlock.
-- Demonstrate priority inversion and how priority inheritance addresses it.
-- Separate a task's assigned priority from its effective scheduling priority.
-- Propagate donation through waiting chains and account for multiple held mutexes.
-- Restore effective priorities correctly after unlock or waiter timeout.
+**Goal:** protect a shared resource, and let its owner finish when a
+higher-priority task needs it. The approved 3B scope is complete and accepted.
 
-Before coding, agree lock/unlock results, recursive locking limits, self-lock
-behavior, transfer of ownership, and the donation/restoration rules.
-Mutex operations remain task-only. Priority inheritance is not deadlock
-prevention; explain lock ordering rather than promising general deadlock detection.
+### 3B essentials
 
-Acceptance:
+- **Ownership:** unlike a semaphore, a mutex records an owner; only that owner
+  can unlock. Recursive locking lets the owner lock again, with matching
+  unlocks. Normal and recursive mutexes both inherit.
+- **Inheritance:** a blocked waiter donates its effective priority to the owner.
+  The scheduler chooses the highest-effective-priority **READY** task; donation
+  does not wake a blocked owner. Assigned priority stays unchanged.
+- **Handoff:** final unlock assigns ownership to the selected waiter before
+  making it READY. Its original lock call resumes with `OS_SUCCESS`; it does
+  not compete for the mutex again.
+- **Timeout:** limits waiting to acquire, not how long the owner may hold it.
+  Expiry removes the waiter and its donation, returning `OS_TIMEOUT`; the owner
+  keeps the mutex. Inheritance is not deadlock prevention.
 
-- Mutual exclusion holds under preemption; invalid ownership is reported.
-- Recursive acquisition requires matching releases before another owner can enter.
-- A low-priority owner inherits a waiting high-priority task's priority, allowing
-  it to run ahead of unrelated medium-priority work.
-- Donation and restoration remain correct with multiple mutexes, nested waiting
-  chains, and timed-out waiters.
-- Scheduling uses effective priorities without breaking equal-priority fairness.
+### 3B application and debugger exercise
+
+[main.c](../src/main.c) uses two start semaphores so High and Medium begin each
+round only after Low owns `shared_mutex`. The semaphores signal; the mutex
+protects the shared data.
+
+| Task | Base priority | Each round |
+| --- | --- | --- |
+| High | 0 | Wait for start; delay 100 ms; lock (500 ms timeout); read; LED2; unlock |
+| Medium | 1 | Wait for start; delay 150 ms; busy-wait 300 ms; RGB |
+| Low | 2 | Lock; signal starts; busy-wait 200 ms; LED3; unlock; delay 2000 ms |
+
+![Two rounds with priority inheritance, including Low's state](images/mutex-scheduling.svg)
+
+**Easy to miss:** unlock restores Low to priority 2. Low stays READY while
+Medium runs, so its 2000 ms delay starts at about 500 ms, not 200 ms.
+Round two therefore starts around 2500 ms. The upper panel shows both full
+rounds, including idle; the lower panel expands the first 500 ms.
+
+Times are predictions, not board measurements. Busy waits count elapsed ticks,
+including preemption; brief task/interrupt overhead is omitted. Debugger stops
+invalidate timing comparisons.
+
+Three debugger checks:
+
+1. When High blocks, inspect `shared_mutex.owner`, High's `wait_mutex`, and
+   Low's assigned/effective priorities: **2/0**. READY Medium must not preempt Low.
+2. At final unlock, before interrupts are restored, High already owns the mutex
+   at depth 1; Low is back to 2. High resumes its original lock call.
+3. Run freely, then inspect `high_wait_ms` (about 100), `high_timed_out` (0),
+   and `demo_error` (`OS_SUCCESS`). Low makes `shared_value` odd during work,
+   then even before unlock; High checks it is even. LEDs show task activity.
+
+<details>
+<summary>API and implementation reference</summary>
+
+```c
+static OsMutex resource = OS_MUTEX_INITIALIZER;
+static OsMutex recursive = OS_RECURSIVE_MUTEX_INITIALIZER;
+```
+
+Or initialize with `os_mutex_init` and `OS_MUTEX_NORMAL`/`OS_MUTEX_RECURSIVE`,
+including before startup. Storage is caller-owned and must outlive all waits;
+fields are kernel-owned. Do not copy or reinitialize a mutex in use.
+
+| Operation | Result |
+| --- | --- |
+| Lock free mutex | `OS_SUCCESS`, ownership at depth 1 |
+| Other owner, timeout 0 | `OS_TIMEOUT`, no wait or donation |
+| Other owner, finite/forever wait | Block and donate; success on handoff or timeout on expiry |
+| Normal self-lock | `OS_INVALID` |
+| Recursive self-lock | Increment depth; `OS_OVERFLOW` at `UINT32_MAX`, unchanged |
+| Non-owner/free unlock | `OS_INVALID`, unchanged |
+| Recursive unlock above depth 1 | Decrement depth; retain ownership and donation |
+| Final unlock | Highest-effective-priority waiter, FIFO ties, becomes owner at depth 1; otherwise free |
+
+Calls are Thread-only; lock/unlock require a running non-idle READY task.
+Check every result. Null objects, invalid types, and invalid timeout ranges
+return `OS_INVALID`; valid initialized objects are required.
+
+Timeouts and masking follow [3A's contract](#3a-api-contract): immediate 0,
+finite 1 through `OS_WAIT_MAX_MS`, or `OS_WAIT_FOREVER`. Blocking requires
+PRIMASK/BASEPRI/FAULTMASK clear; immediate operations preserve incoming PRIMASK.
+Wait setup, timeout, and handoff are serialized under PRIMASK: first completion
+wins, and a pending handoff waits for unmasking.
+
+Finite timeouts stop at `0x7FFFFFFF` ms so unsigned deadline comparisons work
+across tick rollover. `0xFFFFFFFF` means no deadline, not a huge finite wait.
+
+- `recompute_priorities()` resets to assigned priorities, then propagates
+  waiter-to-owner donations. This handles chains and several held mutexes,
+  withdrawing only donations that ended. Resetting avoids stale circular
+  donations. Cost is $O(N^2)$, not constant interrupt latency.
+- Wait lists retain enqueue order; selection scans effective priority,
+  preserving FIFO ties even after donation changes. Read-only scheduler
+  prechecks do not consume a turn.
+- 3A's wait completion and context suspension are reused. TCB `wait_mutex`
+  and `OS_WAIT_MUTEX` identify mutex waits; `saved_sp` stays first.
+  SVC/PendSV frames and assembly are unchanged.
+
+**Limits:** no ISR mutexes, destruction/owner recovery, task deletion, priority
+ceilings, or deadlock detection. Inheritance cannot bound an owner's work or
+rescue an owner that never unlocks. Avoid sleeping while holding a mutex.
+
+Optional experiments (restore the demo afterward):
+
+- Set High's timeout to 50 ms: it times out and withdraws donation; Low remains
+  owner. Restore 500 ms.
+- Use a recursive initializer and two Low locks/unlocks: the first unlock
+  must leave High blocked and Low boosted.
+
+</details>
+
+### 3B verification evidence
+
+- **IAR Debug:** kernel/demo build passed with 0 errors and 0 warnings.
+- **Off-board:** local
+  [semaphore_test.c](../tests/semaphore_test.c), MSVC C11 `/W4 /WX`, `/Od` and
+  `/O2`, passed ownership/recursion, priority/FIFO handoff, chained donations
+  and withdrawal, deadlines/completion races, masks, and scheduler/semaphore
+  regressions. These are C-model checks, not CPU exception/interrupt simulation.
+- **Emitted instructions (previous kernel inspection):** confirmed PRIMASK
+  preservation, ownership/result before READY, and resumed result loading.
+  This is code-generation evidence, not execution or timing measurement.
+- **Physical board:** no results recorded. No flashing, reset, or debugging
+  performed by the agent.
+
+Build and local-test commands are in [3A validation](#3a-validation-evidence-and-reproduction).
 
 ## 4. Checkpoint 3C: event flags and ISR signaling
 
@@ -294,5 +398,5 @@ registers, and PSP across both event wakeups and timeouts.
 Record build, off-board, emitted-instruction, and physical-board evidence
 separately. Firmware download and physical debugging remain user-owned.
 
-**Next step:** walk through and verify 3A on the board, then agree checkpoint
-acceptance before discussing 3B's detailed contract.
+**Checkpoint:** 3B complete and accepted. 3C (event flags and ISR signaling)
+remains planned; agree its scope before implementation.

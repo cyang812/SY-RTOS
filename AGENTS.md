@@ -9,10 +9,13 @@
   introducing the next mechanism.
 - Prefer small, inspectable C and only the necessary IAR-compatible assembly.
   Own the kernel logic; reuse vendor startup, CMSIS, and working board support.
+- Keep demos, notes, and pictures focused on the few fundamentals being learned.
+  Put API and implementation reference details off the main reading path.
 - Keep application experiments distinct from kernel mechanisms. Preserve the
   user's experiments and edits unless the requested change requires adapting them.
 - Explain scheduling triggers (when), selection policy (which task), and context
   transfer (how) separately. Distinguish CPU hardware behavior from software work.
+- For scheduling pictures, follow the [RTOS timeline skill](.github/skills/draw-rtos-schedule/SKILL.md).
 
 ## Technical references and invariants
 
