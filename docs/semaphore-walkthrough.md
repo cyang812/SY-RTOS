@@ -60,9 +60,12 @@ static OsSemaphore signals = {0U, 1U, NULL};
 | `task->wait_reason`, `state` | Semaphore wait and BLOCKED status |
 | `task->wait_result` | Outcome the original take returns after resumption |
 
-Smaller priority number comes first. Inserting after existing equal-priority
-waiters gives FIFO **enqueue order**, not creation order or strict alternation.
-Timeout and retry put the task into the queue again.
+Smaller priority number wins. In 3A, insertion sorted the list by priority,
+placing a new waiter after equal-priority peers. In 3B, the list retains
+**enqueue order** and give scans for the lowest **effective** priority number;
+the first equal-priority match wins. This preserves FIFO even when mutex
+donation changes a queued task's priority. FIFO is not creation order or strict
+alternation. Timeout and retry put the task into the queue again.
 
 ```c
 /* link addresses the head or a predecessor's wait_next slot. */
@@ -126,9 +129,10 @@ return task->wait_result;  /* Continue here when this task resumes. */
 - The local `task` still refers to the original TCB, even though
   `os_current_task` changed while another task ran.
 
-For our consumer loop in [main.c](../src/main.c):
+For the consumer loop saved on `milestone3A` (the current
+[main.c](../src/main.c) now demonstrates mutex inheritance):
 
 **Resume take -> return result -> handle success/timeout -> finish iteration ->
-call take again.** The current experiment toggles the LED on success and retries
+call take again.** The 3A experiment toggles the LED on success and retries
 without a success delay. Blocking did not skip the return or jump straight to
 the loop.
