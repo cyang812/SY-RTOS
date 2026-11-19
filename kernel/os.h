@@ -42,6 +42,18 @@ typedef struct {
 #define OS_MUTEX_INITIALIZER { NULL, NULL, 0U, OS_MUTEX_NORMAL }
 #define OS_RECURSIVE_MUTEX_INITIALIZER { NULL, NULL, 0U, OS_MUTEX_RECURSIVE }
 
+typedef enum {
+    OS_EVENT_ANY,
+    OS_EVENT_ALL
+} OsEventMode;
+
+typedef struct {
+    uint32_t bits;
+    struct OsTaskControlBlock *waiters;
+} OsEventFlags;
+
+#define OS_EVENT_FLAGS_INITIALIZER(initial) { (initial), NULL }
+
 void os_init(void);
 uint32_t os_time_ms(void);
 
@@ -58,7 +70,7 @@ void os_busy_wait_ms(uint32_t milliseconds);
 
 /* Caller-owned, initialized once before use; maximum 1 makes a binary semaphore.
  * Keep the object alive and do not copy, reinitialize, or modify it while in use.
- * Initialization is permitted before os_start; all operations are Thread-only. */
+ * Init is permitted before os_start. Init, take, and give are Thread-only. */
 OsResult os_semaphore_init(OsSemaphore *semaphore, uint32_t initial, uint32_t maximum);
 /* Zero attempts immediately; finite waits are at most OS_WAIT_MAX_MS.
  * Empty immediate attempts and expired waits return OS_TIMEOUT.
@@ -67,6 +79,10 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms);
 /* Task-only; transfers a token to the highest-effective-priority waiter (FIFO ties),
  * otherwise retains it. A full semaphore returns OS_OVERFLOW unchanged. */
 OsResult os_semaphore_give(OsSemaphore *semaphore);
+/* Nonblocking ISR-only give: external interrupts or SysTick, after os_start.
+ * Not callable from NMI, faults, SVC, or PendSV. Preserves incoming masks;
+ * requests PendSV if needed, without switching task context in the handler. */
+OsResult os_semaphore_give_from_isr(OsSemaphore *semaphore);
 
 /* Caller-owned storage with the same lifetime rules as semaphores. Thread-only;
  * initialization may precede os_start. Mutexes provide priority inheritance. */
@@ -77,5 +93,22 @@ OsResult os_mutex_lock(OsMutex *mutex, uint32_t timeout_ms);
 /* Only the owner may unlock. Final release transfers ownership directly to the
  * highest-effective-priority waiter, FIFO among ties, before making it READY. */
 OsResult os_mutex_unlock(OsMutex *mutex);
+
+/* Caller-owned storage and lifetime rules as above; init is Thread-only. */
+OsResult os_event_init(OsEventFlags *events, uint32_t initial);
+/* Task-only. Nonzero mask; same timeout/masking rules as semaphore take.
+ * Caller supplies writable matched storage, valid through return. Success
+ * writes all matched requested bits; timeout writes 0. Invalid leaves it
+ * unchanged. clear_on_success clears the matched bits in the flag group.
+ * Repeated sets coalesce; event flags carry neither counts nor payloads. */
+OsResult os_event_wait(OsEventFlags *events, uint32_t mask, OsEventMode mode,
+                       bool clear_on_success, uint32_t timeout_ms, uint32_t *matched);
+/* Task-only set/clear, nonzero mask. Set evaluates all waiters against one
+ * snapshot before clearing the union consumed by successful clear-on-success
+ * waits. Several waiters may wake from one set. Clear never completes waits. */
+OsResult os_event_set(OsEventFlags *events, uint32_t mask);
+OsResult os_event_clear(OsEventFlags *events, uint32_t mask);
+/* Same ISR context/masking rules as os_semaphore_give_from_isr. */
+OsResult os_event_set_from_isr(OsEventFlags *events, uint32_t mask);
 
 #endif

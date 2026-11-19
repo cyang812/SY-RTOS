@@ -38,8 +38,8 @@ static OsSemaphore signals = {0U, 1U, NULL};
 ## 3. Thread mode and interrupt masking
 
 - `__get_IPSR() == 0` means **Thread mode**, not interrupt-handler mode.
-- All semaphore init/take/give calls are Thread-only in our implementation.
-  Init can run before OS startup; take/give need a running non-idle task.
+- Init/take/give are Thread-only. Init can run before OS startup; take/give
+  need a running non-idle task. 3C adds a separate `os_semaphore_give_from_isr`.
 - `__get_PRIMASK()` saves the caller's interrupt-mask state.
   Disabling interrupts protects the count and queue together.
 - `__set_PRIMASK(primask)` **restores** that state; it does not always enable
@@ -129,8 +129,7 @@ return task->wait_result;  /* Continue here when this task resumes. */
 - The local `task` still refers to the original TCB, even though
   `os_current_task` changed while another task ran.
 
-For the consumer loop saved on `milestone3A` (the current
-[main.c](../src/main.c) now demonstrates mutex inheritance):
+For the consumer loop saved on `milestone3A`:
 
 **Resume take -> return result -> handle success/timeout -> finish iteration ->
 call take again.** The 3A experiment toggles the LED on success and retries
