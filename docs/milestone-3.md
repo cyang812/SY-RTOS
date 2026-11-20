@@ -1,12 +1,11 @@
 # Milestone 3: core RTOS synchronization
 
 **Target:** the same STM32F746G-DISCO, C/IAR toolchain, and ST-LINK/SWD.
-**Branches:** `milestone3A` for semaphores; `milestone3B` for mutexes, based on
-the merged 3A checkpoint `cec1432`.
+**Branches:** `milestone3A` for semaphores, `milestone3B` for mutexes, and
+`milestone3C` for event flags and ISR signaling (based on merged 3B, `c2e0d74`).
 
-**Status:** 3B is complete and accepted by the user. 3A and 3B passed IAR Debug
-builds and focused off-board checks; physical-board results are not recorded.
-3C is not implemented and requires a separate scope agreement.
+**Status:** 3B is complete and accepted. 3C is implemented and locally verified;
+its physical-board check and checkpoint acceptance remain open.
 
 ## 1. Learning goal and scope
 
@@ -255,9 +254,9 @@ higher-priority task needs it. The approved 3B scope is complete and accepted.
 
 ### 3B application and debugger exercise
 
-[main.c](../src/main.c) uses two start semaphores so High and Medium begin each
-round only after Low owns `shared_mutex`. The semaphores signal; the mutex
-protects the shared data.
+The 3B demo (`b331bc4`) used two start semaphores so High and Medium began
+each round only after Low owned `shared_mutex`. The semaphores signaled;
+the mutex protected the shared data.
 
 | Task | Base priority | Each round |
 | --- | --- | --- |
@@ -364,21 +363,70 @@ Build and local-test commands are in [3A validation](#3a-validation-evidence-and
 
 ## 4. Checkpoint 3C: event flags and ISR signaling
 
-- Add waits for any or all requested event bits, with explicit clear behavior.
-- Add nonblocking ISR-safe semaphore give and event-flag set operations.
-- Keep blocking waits and mutex operations restricted to tasks.
-- Request rescheduling from signaling; leave CPU context transfer to PendSV.
+**Goal:** tasks wait for conditions; interrupts signal without blocking.
 
-Before coding, agree bit/clear semantics, simultaneous waiter behavior, allowed
-interrupt contexts, bounded interrupt work, and rescheduling rules.
+### 3C essentials
 
-Acceptance:
+- **Bits, not tokens.** Set retains bits until cleared; repeated sets coalesce.
+  `ANY` returns the set bits in the requested mask. `ALL` waits for the full
+  mask. The same immediate, finite, and forever waits apply.
+- **One snapshot per set.** All matching waiters see the same bits. After
+  checking them all, the kernel clears the union of bits consumed by
+  clear-on-success waits. Several tasks can wake from one set, even if they
+  ask to clear the same bits. Timeout clears no bits.
+- **One completion per wait.** PRIMASK protects check-and-queue and serializes
+  signal versus timeout. The kernel unlinks the waiter and stores its result
+  and matched bits before making it READY. The original wait returns them.
+- **Signal in ISR; run after ISR.** After startup, external IRQs and SysTick
+  may call `os_event_set_from_isr` and `os_semaphore_give_from_isr`. Faults,
+  NMI, and other system handlers may not. The ISR restores its masks and can
+  pend PendSV; it does not switch task context itself. Waits, mutexes, and the
+  ordinary task signaling operations stay Thread-only.
 
-- Any/all waits and clear behavior match the agreed contract.
-- Signals arriving before a wait, during wait setup, or near timeout are handled
-  without lost wakeups or duplicate completion.
-- ISR signaling can wake eligible tasks without blocking or switching context
-  inside the ISR.
+See [os.h](../kernel/os.h) for initialization, the wait output argument, and
+explicit `os_event_clear`. ISR signaling is linear in the bounded task count:
+event set scans one wait list; semaphore give selects and unlinks one waiter
+(effective priority, FIFO ties). Either can also check the ready tasks.
+Neither operation is constant-time.
+
+### 3C demo and debugger exercise
+
+In [main.c](../src/main.c), the lowest-priority task starts TIM2 after the two
+event tasks block. TIM2 runs every **250 ms** with the existing 16 MHz reset
+clock. It alternates setting **A** and **A + B** and gives one semaphore token
+on each interrupt:
+
+| Task | Expected at full speed |
+| --- | --- |
+| `any` | Wakes on every interrupt; LED2 toggles; `any_bits` alternates `1`, `3` |
+| `all` | Stays blocked on A alone; RGB advances on A + B; `all_bits` is `3` |
+| `pulse` | Takes one token per interrupt; LED3 toggles |
+
+Both event tasks clear on success and wait up to 700 ms. On **A + B**, both
+get `3` even though the stored group bits clear to zero.
+
+1. Break at the end of `TIM2_IRQHandler` on an A + B interrupt. Inspect
+   `events.bits`, the READY tasks, and their `wait_event_bits`. PendSV should
+   be pending, but `os_current_task` should still name the interrupted task
+   (normally idle).
+2. Break where each event task reads `matched` after its wait. Verify both
+   see `3` on that interrupt. Confirm the LED cadence and `demo_error ==
+   OS_SUCCESS` at full speed, not while single-stepping.
+
+### 3C verification evidence
+
+- **IAR Debug:** 0 errors, 0 warnings.
+- **Off-board:** existing local MSVC host checks passed with `/Od` and `/O2`
+  (`/W4 /WX`): ANY/ALL and snapshot clearing, IRQ before PendSV selection,
+  both timeout completion orders, interrupt context/mask checks, and
+  semaphore/mutex regressions. The host model does not execute CPU exceptions.
+- **Emitted instructions:** linked TIM2 calls the two ISR signaling functions.
+  Checked PRIMASK save/restore, result stores before READY, the PendSV request,
+  and result loads after the blocked wait resumes. Context assembly unchanged.
+- **Physical board:** not run. TIM2 delivery, LED cadence, and actual task
+  resumption remain unverified on hardware.
+
+Build and host commands are in [3A validation](#3a-validation-evidence-and-reproduction).
 
 ## 5. Invariants, validation, and learning exercises
 
@@ -398,5 +446,5 @@ registers, and PSP across both event wakeups and timeouts.
 Record build, off-board, emitted-instruction, and physical-board evidence
 separately. Firmware download and physical debugging remain user-owned.
 
-**Checkpoint:** 3B complete and accepted. 3C (event flags and ISR signaling)
-remains planned; agree its scope before implementation.
+**Checkpoint:** 3C implemented and locally verified. Board observation and
+user acceptance are the next steps.

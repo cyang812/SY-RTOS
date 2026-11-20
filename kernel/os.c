@@ -17,7 +17,8 @@ typedef enum {
     OS_WAIT_NONE,
     OS_WAIT_DELAY,
     OS_WAIT_SEMAPHORE,
-    OS_WAIT_MUTEX
+    OS_WAIT_MUTEX,
+    OS_WAIT_EVENT
 } OsWaitReason;
 
 typedef struct OsTaskControlBlock {
@@ -34,6 +35,11 @@ typedef struct OsTaskControlBlock {
     bool wait_finite;
     OsSemaphore *wait_semaphore;
     OsMutex *wait_mutex;
+    OsEventFlags *wait_events;
+    uint32_t wait_event_mask;
+    OsEventMode wait_event_mode;
+    bool wait_event_clear;
+    volatile uint32_t wait_event_bits;
     struct OsTaskControlBlock *wait_next;
     volatile OsResult wait_result;
 } OsTaskControlBlock;
@@ -115,6 +121,18 @@ static bool mutex_valid(const OsMutex *mutex)
              (mutex->type == OS_MUTEX_RECURSIVE || mutex->depth == 1U)));
 }
 
+static bool application_task_ready(const OsTaskControlBlock *task)
+{
+    return task != NULL && task != &os_idle_task && task->state == OS_TASK_READY;
+}
+
+static bool signaling_isr(void)
+{
+    /* IPSR numbers: SysTick is 15; external IRQs start at 16. */
+    const uint32_t exception = __get_IPSR();
+    return exception == 15U || exception >= 16U;
+}
+
 /* Keep enqueue order stable even when donation changes a waiter's priority. */
 static void enqueue_waiter(OsTaskControlBlock **link, OsTaskControlBlock *task)
 {
@@ -149,6 +167,7 @@ static void finish_wait(OsTaskControlBlock *task, OsResult result)
 {
     task->wait_semaphore = NULL;
     task->wait_mutex = NULL;
+    task->wait_events = NULL;
     task->wait_reason = OS_WAIT_NONE;
     task->wait_finite = false;
     task->wait_result = result;
@@ -198,6 +217,59 @@ static void complete_semaphore_wait(OsTaskControlBlock *task, OsResult result)
     finish_wait(task, result);
 }
 
+/* Call with interrupts masked; task and ISR entry points share completion. */
+static OsResult give_semaphore(OsSemaphore *semaphore)
+{
+    if (!semaphore_valid(semaphore)) {
+        return OS_INVALID;
+    }
+    if (semaphore->waiters != NULL) {
+        complete_semaphore_wait(highest_priority_waiter(semaphore->waiters), OS_SUCCESS);
+        request_context_switch();
+    } else if (semaphore->count == semaphore->max_count) {
+        return OS_OVERFLOW;
+    } else {
+        ++semaphore->count;
+    }
+    return OS_SUCCESS;
+}
+
+static uint32_t matching_events(uint32_t bits, uint32_t mask, OsEventMode mode)
+{
+    const uint32_t matched = bits & mask;
+    return mode == OS_EVENT_ANY || matched == mask ? matched : 0U;
+}
+
+/* All waiters see the same set, including those consuming overlapping bits. */
+static void set_events(OsEventFlags *events, uint32_t mask)
+{
+    const uint32_t snapshot = events->bits | mask;
+    uint32_t consumed = 0U;
+    OsTaskControlBlock **link = &events->waiters;
+    bool awakened = false;
+    while (*link != NULL) {
+        OsTaskControlBlock * const task = *link;
+        const uint32_t matched = matching_events(snapshot, task->wait_event_mask,
+                                                task->wait_event_mode);
+        if (matched == 0U) {
+            link = &task->wait_next;
+        } else {
+            if (task->wait_event_clear) {
+                consumed |= matched;
+            }
+            *link = task->wait_next;
+            task->wait_next = NULL;
+            task->wait_event_bits = matched;
+            finish_wait(task, OS_SUCCESS);
+            awakened = true;
+        }
+    }
+    events->bits = snapshot & ~consumed;
+    if (awakened) {
+        request_context_switch();
+    }
+}
+
 /**
  * Initialize the stack for a new task.
  *
@@ -244,6 +316,11 @@ static void initialize_task(OsTaskControlBlock *task, uint32_t *stack,
     task->wait_finite = false;
     task->wait_semaphore = NULL;
     task->wait_mutex = NULL;
+    task->wait_events = NULL;
+    task->wait_event_mask = 0U;
+    task->wait_event_mode = OS_EVENT_ANY;
+    task->wait_event_clear = false;
+    task->wait_event_bits = 0U;
     task->wait_next = NULL;
     task->wait_result = OS_SUCCESS;
 
@@ -361,6 +438,10 @@ void SysTick_Handler(void)
                 unlink_waiter(&task->wait_mutex->waiters, task);
                 finish_wait(task, OS_TIMEOUT);
                 priorities_changed = true;
+            } else if (task->wait_reason == OS_WAIT_EVENT) {
+                unlink_waiter(&task->wait_events->waiters, task);
+                task->wait_event_bits = 0U;
+                finish_wait(task, OS_TIMEOUT);
             } else {
                 task->wait_reason = OS_WAIT_NONE;
                 task->state = OS_TASK_READY;
@@ -396,7 +477,7 @@ OsResult os_semaphore_init(OsSemaphore *semaphore, uint32_t initial, uint32_t ma
 
 OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
 {
-    if (__get_IPSR() != 0U || !semaphore_valid(semaphore) ||
+    if (__get_IPSR() != 0U ||
         (timeout_ms > OS_WAIT_MAX_MS && timeout_ms != OS_WAIT_FOREVER)) {
         return OS_INVALID;
     }
@@ -410,7 +491,7 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
     OsResult result;
 
     // Validate the current task context before attempting to take the semaphore.
-    if (task == NULL || task == &os_idle_task || task->state != OS_TASK_READY) {
+    if (!application_task_ready(task) || !semaphore_valid(semaphore)) {
         result = OS_INVALID;
     } else if (semaphore->count != 0U) {
         // Semaphore is available, decrement the count and proceed.
@@ -444,24 +525,26 @@ OsResult os_semaphore_take(OsSemaphore *semaphore, uint32_t timeout_ms)
 
 OsResult os_semaphore_give(OsSemaphore *semaphore)
 {
-    if (__get_IPSR() != 0U || !semaphore_valid(semaphore)) {
+    if (__get_IPSR() != 0U) {
         return OS_INVALID;
     }
 
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    OsTaskControlBlock * const task = os_current_task;
-    OsResult result = OS_SUCCESS;
-    if (task == NULL || task == &os_idle_task || task->state != OS_TASK_READY) {
-        result = OS_INVALID;
-    } else if (semaphore->waiters != NULL) {
-        complete_semaphore_wait(highest_priority_waiter(semaphore->waiters), OS_SUCCESS);
-        request_context_switch();
-    } else if (semaphore->count == semaphore->max_count) {
-        result = OS_OVERFLOW;
-    } else {
-        ++semaphore->count;
+    const OsResult result = application_task_ready(os_current_task) ?
+                            give_semaphore(semaphore) : OS_INVALID;
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_semaphore_give_from_isr(OsSemaphore *semaphore)
+{
+    if (!signaling_isr()) {
+        return OS_INVALID;
     }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const OsResult result = give_semaphore(semaphore);
     __set_PRIMASK(primask);
     return result;
 }
@@ -554,6 +637,107 @@ OsResult os_mutex_unlock(OsMutex *mutex)
     }
     __set_PRIMASK(primask);
     return result;
+}
+
+OsResult os_event_init(OsEventFlags *events, uint32_t initial)
+{
+    if (__get_IPSR() != 0U || events == NULL) {
+        return OS_INVALID;
+    }
+    events->bits = initial;
+    events->waiters = NULL;
+    return OS_SUCCESS;
+}
+
+OsResult os_event_wait(OsEventFlags *events, uint32_t mask, OsEventMode mode,
+                       bool clear_on_success, uint32_t timeout_ms, uint32_t *matched)
+{
+    if (__get_IPSR() != 0U || events == NULL || matched == NULL || mask == 0U ||
+        (mode != OS_EVENT_ANY && mode != OS_EVENT_ALL) ||
+        (timeout_ms > OS_WAIT_MAX_MS && timeout_ms != OS_WAIT_FOREVER)) {
+        return OS_INVALID;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    OsTaskControlBlock * const task = os_current_task;
+    OsResult result = OS_SUCCESS;
+    if (!application_task_ready(task)) {
+        result = OS_INVALID;
+    } else {
+        const uint32_t bits = matching_events(events->bits, mask, mode);
+        if (bits != 0U) {
+            if (clear_on_success) {
+                events->bits &= ~bits;
+            }
+            *matched = bits;
+        } else if (timeout_ms == 0U) {
+            *matched = 0U;
+            result = OS_TIMEOUT;
+        } else if (primask != 0U || __get_BASEPRI() != 0U || __get_FAULTMASK() != 0U) {
+            result = OS_INVALID;
+        } else {
+            task->wait_reason = OS_WAIT_EVENT;
+            task->wait_finite = timeout_ms != OS_WAIT_FOREVER;
+            task->wake_tick = os_ticks_ms + timeout_ms;
+            task->wait_events = events;
+            task->wait_event_mask = mask;
+            task->wait_event_mode = mode;
+            task->wait_event_clear = clear_on_success;
+            task->wait_event_bits = 0U;
+            task->wait_result = OS_TIMEOUT;
+            enqueue_waiter(&events->waiters, task);
+            task->state = OS_TASK_BLOCKED;
+            request_context_switch();
+            __set_PRIMASK(primask);
+            __ISB();
+            *matched = task->wait_event_bits;
+            return task->wait_result;
+        }
+    }
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_event_set(OsEventFlags *events, uint32_t mask)
+{
+    if (__get_IPSR() != 0U || events == NULL || mask == 0U) {
+        return OS_INVALID;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const OsResult result = application_task_ready(os_current_task) ? OS_SUCCESS : OS_INVALID;
+    if (result == OS_SUCCESS) {
+        set_events(events, mask);
+    }
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_event_clear(OsEventFlags *events, uint32_t mask)
+{
+    if (__get_IPSR() != 0U || events == NULL || mask == 0U) {
+        return OS_INVALID;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const OsResult result = application_task_ready(os_current_task) ? OS_SUCCESS : OS_INVALID;
+    if (result == OS_SUCCESS) {
+        events->bits &= ~mask;
+    }
+    __set_PRIMASK(primask);
+    return result;
+}
+
+OsResult os_event_set_from_isr(OsEventFlags *events, uint32_t mask)
+{
+    if (!signaling_isr() || events == NULL || mask == 0U) {
+        return OS_INVALID;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    set_events(events, mask);
+    __set_PRIMASK(primask);
+    return OS_SUCCESS;
 }
 
 uint32_t *os_select_next(void)
