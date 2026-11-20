@@ -31,6 +31,17 @@ and MPU isolation. Explain races, deadlock, and interrupt restrictions alongside
 the implemented mechanisms; breadth of explanation does not require adding
 every synchronization primitive.
 
+### Application build configuration
+
+Applications may override `OS_MAX_TASKS` and `OS_TASK_STACK_WORDS` through
+project-wide compiler definitions. Apply the same definitions to the kernel
+and application translation units. Without overrides, [os_config.h](../kernel/os_config.h)
+retains the defaults of `10U` tasks and `256U` words per stack.
+
+The existing validation still rejects zero task capacity, stacks smaller
+than 16 words, and odd stack sizes. Leave the overrides unset when building
+the unchanged milestone demo.
+
 ## 2. Checkpoint 3A: waiting foundation and semaphores
 
 - Distinguish delay-blocked tasks from tasks waiting for a synchronization
