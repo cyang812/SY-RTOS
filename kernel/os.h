@@ -54,8 +54,20 @@ typedef struct {
 
 #define OS_EVENT_FLAGS_INITIALIZER(initial) { (initial), NULL }
 
+typedef struct {
+    const char *name;
+    uint32_t stack_bytes;
+    uint32_t used_bytes;
+    uint32_t free_bytes;
+} OsStackUsage;
+
 void os_init(void);
 uint32_t os_time_ms(void);
+
+/* Read-only stack high-water marks; index 0..os_task_count-1 are application
+ * tasks and index os_task_count is idle. Returns 0/false before os_init. */
+uint32_t os_stack_count(void);
+bool os_stack_usage(uint32_t index, OsStackUsage *usage);
 
 /* Smaller numbers run first; mutex inheritance may temporarily boost this
  * assigned priority. UINT32_MAX is reserved for the internal idle task. */

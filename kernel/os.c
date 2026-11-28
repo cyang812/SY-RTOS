@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 #define OS_TICK_HZ           1000U
 #define OS_IDLE_PRIORITY     UINT32_MAX
+#define OS_STACK_PATTERN     0xA5A5A5A5UL
 
 typedef enum {
     OS_TASK_READY,
@@ -324,6 +325,10 @@ static void initialize_task(OsTaskControlBlock *task, uint32_t *stack,
     task->wait_next = NULL;
     task->wait_result = OS_SUCCESS;
 
+    for (uint32_t word = 0U; word < task->stack_size; ++word) {
+        stack[word] = OS_STACK_PATTERN;
+    }
+
     // initialize the task's stack pointer with the initial context
     task->saved_sp = initialize_stack(stack + task->stack_size, entry, argument);
 }
@@ -458,6 +463,52 @@ void SysTick_Handler(void)
 uint32_t os_time_ms(void)
 {
     return os_ticks_ms;
+}
+
+uint32_t os_stack_count(void)
+{
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t count = os_idle_task.stack_base == NULL ? 0U : os_task_count + 1U;
+    __set_PRIMASK(primask);
+    return count;
+}
+
+bool os_stack_usage(uint32_t index, OsStackUsage *usage)
+{
+    if (usage == NULL) {
+        return false;
+    }
+
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t task_count = os_task_count;
+    const bool ready = os_idle_task.stack_base != NULL;
+    const OsTaskControlBlock *task = NULL;
+    if (ready && index <= task_count) {
+        task = index < task_count ? &os_tasks[index] : &os_idle_task;
+    }
+    const volatile uint32_t * const stack_base = task != NULL ? task->stack_base : NULL;
+    const uint32_t stack_words = task != NULL ? task->stack_size : 0U;
+    const char * const name = task != NULL ? task->name : NULL;
+    __set_PRIMASK(primask);
+
+    if (stack_base == NULL || stack_words == 0U) {
+        return false;
+    }
+
+    uint32_t free_words = 0U;
+    while (free_words < stack_words && stack_base[free_words] == OS_STACK_PATTERN) {
+        ++free_words;
+    }
+
+    const uint32_t stack_bytes = stack_words * (uint32_t)sizeof(uint32_t);
+    const uint32_t free_bytes = free_words * (uint32_t)sizeof(uint32_t);
+    usage->name = name;
+    usage->stack_bytes = stack_bytes;
+    usage->used_bytes = stack_bytes - free_bytes;
+    usage->free_bytes = free_bytes;
+    return true;
 }
 
 OsResult os_semaphore_init(OsSemaphore *semaphore, uint32_t initial, uint32_t maximum)
