@@ -1,5 +1,17 @@
         MODULE  os_port
 
+#include "os_config.h"
+
+#if OS_ENABLE_FPU
+#ifndef __ARMVFP__
+#error "OS_ENABLE_FPU=1 requires enabling FPU code generation in IAR (VFPv5 single precision)."
+#endif
+#else
+#ifdef __ARMVFP__
+#error "FPU code generation is enabled in IAR, but OS_ENABLE_FPU is 0 in assembly. Define OS_ENABLE_FPU=1 for both C and assembly."
+#endif
+#endif
+
         EXTERN  __vector_table
         EXTERN  os_current_task
         EXTERN  os_select_next
@@ -15,7 +27,12 @@ SVC_Handler
         LDR     R0, =os_current_task
         LDR     R0, [R0]
         LDR     R0, [R0]
+#if OS_ENABLE_FPU
+        ; Pop initial R4-R11 and EXC_RETURN (0xFFFFFFFD: basic frame, PSP, Thread).
+        LDMIA   R0!, {R4-R11, LR}
+#else
         LDMIA   R0!, {R4-R11}
+#endif
         MSR     PSP, R0
         MOVS    R0, #2
         MSR     CONTROL, R0
@@ -24,7 +41,9 @@ SVC_Handler
         LDR     R0, =__vector_table
         LDR     R0, [R0]
         MSR     MSP, R0
+#if !OS_ENABLE_FPU
         LDR     LR, =0xFFFFFFFD
+#endif
         ; The first context is complete; lower-priority scheduling may now run.
         MOVS    R0, #0
         MSR     BASEPRI, R0
@@ -96,7 +115,16 @@ PendSV_Handler
         not into the stack at C. The old saved_sp is not loaded here.
         */
         MRS     R0, PSP              ; save current PSP value into R0
+#if OS_ENABLE_FPU
+        ; Bit 4 of EXC_RETURN is 0 when hardware reserved an extended FP frame.
+        ; VSTMDBEQ triggers lazy save of S0-S15/FPSCR, then saves S16-S31.
+        TST     LR, #0x10
+        IT      EQ
+        VSTMDBEQ R0!, {S16-S31}
+        STMDB   R0!, {R4-R11, LR}    ; save R4-R11 and outgoing EXC_RETURN
+#else
         STMDB   R0!, {R4-R11}        ; save R4-R11 on the current task's stack
+#endif
         LDR     R1, =os_current_task ; R1 = address of the global pointer variable
         LDR     R1, [R1]             ; R1 = current task's TCB address
         STR     R0, [R1]             ; update the current task's saved stack pointer in its TCB
@@ -106,18 +134,32 @@ PendSV_Handler
         os_select_next rotates the selected task behind its peers, updates os_current_task,
         and returns the incoming saved_sp in R0 with the return value of the os_select_next function.
         */
+#if OS_ENABLE_FPU
+        ; Outgoing EXC_RETURN is already saved on the outgoing task stack, and
+        ; incoming EXC_RETURN will be loaded from the incoming task stack below.
+        ; MSP is already 8-byte aligned on exception entry (SCB->CCR.STKALIGN).
+        BL      os_select_next
+#else
         ; These PUSH/POP use MSP, not the task stack. Preserve EXC_RETURN
         ; across BL; the extra R3 word keeps the C call's MSP 8-byte aligned.
         PUSH    {R3, LR}          ; Preserve that value on MSP, LR is 0xFFFFFFFD
         BL      os_select_next    ; LR becomes an ordinary function-return address
         POP     {R3, LR}          ; Restore LR = 0xFFFFFFFD
+#endif
 
         /*
         Step 3. [Software] Software restores incoming R4-R11, then sets PSP to the
         incoming hardware frame. Other registers have not been restored yet.
         */
         ; R0 is the incoming saved_sp. Restore its software frame first.
+#if OS_ENABLE_FPU
+        LDMIA   R0!, {R4-R11, LR}    ; restore R4-R11 and incoming EXC_RETURN
+        TST     LR, #0x10            ; bit 4 == 0 means incoming task saved S16-S31
+        IT      EQ
+        VLDMIAEQ R0!, {S16-S31}
+#else
         LDMIA   R0!, {R4-R11}
+#endif
         MSR     PSP, R0
 
         /*

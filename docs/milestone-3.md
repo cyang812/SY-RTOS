@@ -33,14 +33,22 @@ every synchronization primitive.
 
 ### Application build configuration
 
-Applications may override `OS_MAX_TASKS` and `OS_TASK_STACK_WORDS` through
-project-wide compiler definitions. Apply the same definitions to the kernel
-and application translation units. Without overrides, [os_config.h](../kernel/os_config.h)
-retains the defaults of `10U` tasks and `256U` words per stack.
+Applications may override `OS_MAX_TASKS`, `OS_TASK_STACK_WORDS`, and
+`OS_ENABLE_FPU` through project-wide preprocessor definitions. Apply the same
+definitions to the kernel C, assembly (`os_port_iar.s`), and application
+translation units. Without overrides, [os_config.h](../kernel/os_config.h)
+retains the defaults of `10U` tasks, `256U` words per stack, and
+`OS_ENABLE_FPU` = `0` (integer-only).
 
-The existing validation still rejects zero task capacity, stacks smaller
-than 16 words, and odd stack sizes. Leave the overrides unset when building
-the unchanged milestone demo.
+The existing validation still rejects zero task capacity, odd stack sizes, and
+stacks smaller than 16 words (`OS_ENABLE_FPU == 0`) or 52 words
+(`OS_ENABLE_FPU == 1`, enough for a full extended FP context-switch frame).
+When enabling FPU (`OS_ENABLE_FPU=1`), also enable single-precision FPU code
+generation in the IAR project (`VFPv5 single precision`); the kernel enables
+`CP10`/`CP11` and Cortex-M7 lazy stacking (`ASPEN` + `LSPEN`), saves/restores
+`EXC_RETURN` and `S16-S31` only for tasks that have used the FPU, and clears
+any boot-time `CONTROL.FPCA` state before `SVC 0`. Leave the overrides unset
+when building the unchanged milestone demo.
 
 ## 2. Checkpoint 3A: waiting foundation and semaphores
 
