@@ -2,6 +2,16 @@
 #include "stm32f7xx.h"
 #include "os.h"
 
+#if OS_ENABLE_FPU
+#if defined(__ICCARM__) && !defined(__ARMVFP__)
+#error "OS_ENABLE_FPU=1 requires enabling FPU code generation in IAR (VFPv5 single precision)."
+#endif
+#else
+#if defined(__ICCARM__) && defined(__ARMVFP__)
+#error "FPU code generation is enabled in IAR, but OS_ENABLE_FPU is 0. Define OS_ENABLE_FPU=1 for both C and assembly."
+#endif
+#endif
+
 // ---------------------------------------------------------------------------
 // file-local definitions and constants
 // ---------------------------------------------------------------------------
@@ -291,13 +301,18 @@ static uint32_t *initialize_stack(uint32_t *sp, OsTaskEntry entry, void *argumen
     *--sp = 0U;                                /* R1 */
     *--sp = (uint32_t)(uintptr_t)argument;     /* R0: argument pointer */
 
+#if OS_ENABLE_FPU
+    /* Initial EXC_RETURN: Thread mode, PSP, basic integer frame (no FP context yet). */
+    *--sp = 0xFFFFFFFDU;
+#endif
+
     /* PendSV's software frame: R11 down to R4 as the pointer descends. */
     for (uint32_t i = 0U; i < 8U; ++i) {
         *--sp = 0U;
     }
 
     // Return the updated stack pointer, which is the new top of the stack after reserving
-    // (8 registers for software frame + 8 registers for hardware frame)
+    // the software frame (R4-R11, plus EXC_RETURN when FPU is enabled) and hardware frame.
     return sp;
 }
 
@@ -358,6 +373,13 @@ void os_init(void)
     SysTick->VAL = 0U;
     SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
     SCB->CCR |= SCB_CCR_STKALIGN_Msk;
+#if OS_ENABLE_FPU
+    /* Enable CP10/CP11 full access and automatic lazy FP state preservation. */
+    SCB->CPACR |= (0xFU << 20);
+    FPU->FPCCR |= FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk;
+    __DSB();
+    __ISB();
+#endif
     NVIC_SetPriorityGrouping(0U);
 
     // Set the top priority of system exceptions.
@@ -388,6 +410,11 @@ void os_start(void)
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk |
                     SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
     __set_FAULTMASK(0U);
+#if OS_ENABLE_FPU
+    /* Discard any boot-time FP context so SVC 0 does not arm lazy stacking on boot MSP. */
+    __set_CONTROL(__get_CONTROL() & ~CONTROL_FPCA_Msk);
+    __ISB();
+#endif
     __enable_irq();
 
     // Trigger a context switch to start the first task.

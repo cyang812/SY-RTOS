@@ -1,5 +1,6 @@
 #include "stm32f7xx.h"
 #include "board.h"
+#include "os_config.h"
 
 #define SHIELD_RGB_PINS_A ((1U << 15) | (1U << 8))
 #define SHIELD_RGB_PIN_B  (1U << 15)
@@ -15,8 +16,13 @@ void board_init(void)
     if ((SCB->CCR & SCB_CCR_DC_Msk) != 0U) {
         SCB_DisableDCache();
     }
+#if OS_ENABLE_FPU
+    SCB->CPACR |= (0xFU << 20);
+    FPU->FPCCR |= FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk;
+#else
     SCB->CPACR &= ~(0xFU << 20);
     FPU->FPCCR &= ~(FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk);
+#endif
     __DSB();
     __ISB();
 
