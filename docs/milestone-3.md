@@ -4,8 +4,7 @@
 **Branches:** `milestone3A` for semaphores, `milestone3B` for mutexes, and
 `milestone3C` for event flags and ISR signaling (based on merged 3B, `c2e0d74`).
 
-**Status:** 3B is complete and accepted. 3C is implemented and locally verified;
-its physical-board check and checkpoint acceptance remain open.
+**Status:** Checkpoints 3A, 3B, and 3C are complete and accepted.
 
 ## 1. Learning goal and scope
 
@@ -232,9 +231,8 @@ kernel-owned objects on the board.
   loading its result from the original TCB. SVC still installs PSP before
   clearing BASEPRI. PendSV still saves/restores R4-R11 and updates PSP using
   the offset-zero `saved_sp`. These are inspection results, not CPU execution.
-- **Physical board:** not downloaded, reset, or debugged by the agent. LED
-  behavior, real preemption, register/PSP retention, and checkpoint acceptance
-  are still pending user verification.
+- **Physical board:** not downloaded, reset, or debugged by the agent. No results
+  were recorded for LED behavior, real preemption, or register/PSP retention.
 
 From the repository root:
 
@@ -442,8 +440,8 @@ get `3` even though the stored group bits clear to zero.
 - **Emitted instructions:** linked TIM2 calls the two ISR signaling functions.
   Checked PRIMASK save/restore, result stores before READY, the PendSV request,
   and result loads after the blocked wait resumes. Context assembly unchanged.
-- **Physical board:** not run. TIM2 delivery, LED cadence, and actual task
-  resumption remain unverified on hardware.
+- **Physical board:** not run by the agent. No results were recorded for TIM2
+  delivery, LED cadence, or task resumption on hardware.
 
 Build and host commands are in [3A validation](#3a-validation-evidence-and-reproduction).
 
@@ -465,5 +463,5 @@ registers, and PSP across both event wakeups and timeouts.
 Record build, off-board, emitted-instruction, and physical-board evidence
 separately. Firmware download and physical debugging remain user-owned.
 
-**Checkpoint:** 3C implemented and locally verified. Board observation and
-user acceptance are the next steps.
+**Checkpoint:** The user accepted milestone 3 as complete. The board exercises
+remain available for follow-up; acceptance does not imply they were run.
